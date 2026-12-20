@@ -743,7 +743,7 @@ function check() {
   if (!movesLeft()) {
     if (duelActive && !duelEnded) {
       sendState({ over: true });
-      endDuel('lose', 'no moves left. rival wins.');
+      endDuelOnPoints(true);
       return;
     }
     show('game over', 'score: ' + score, 'try again', startGame);
@@ -1895,7 +1895,7 @@ function handleData(msg) {
       rivalScoreEl.textContent = rivalScore;
     }
     if (msg.won && !duelEnded) endDuel('lose', 'rival reached 2048 first.');
-    else if (msg.over && !duelEnded) endDuel('win', 'rival ran out of moves.');
+    else if (msg.over && !duelEnded) endDuelOnPoints(false);
   }
 }
 
@@ -1992,6 +1992,18 @@ function cancelCountdown() {
   countdownEl.classList.remove('leaving');
 }
 
+// Someone ran out of moves. Duel ends now, more points wins.
+function endDuelOnPoints(iDied) {
+  const dead = iDied ? 'no moves left.' : 'rival ran out of moves.';
+  if (score > rivalScore) {
+    endDuel('win', dead + ' you win on points, ' + score + ' to ' + rivalScore + '.');
+  } else if (score < rivalScore) {
+    endDuel('lose', dead + ' rival wins on points, ' + rivalScore + ' to ' + score + '.');
+  } else {
+    endDuel('draw', dead + ' tied on points, ' + score + ' each.');
+  }
+}
+
 function endDuel(result, text) {
   if (duelEnded) return;
   cancelCountdown();
@@ -2000,7 +2012,7 @@ function endDuel(result, text) {
   busy = true;
   stopInactivityTracking();
   show(
-    result === 'win' ? 'you win' : 'you lose',
+    result === 'win' ? 'you win' : result === 'draw' ? 'draw' : 'you lose',
     text,
     'play solo',
     () => {
