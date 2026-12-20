@@ -1415,3 +1415,51 @@ body {
     transition-delay: 0ms !important;
   }
 }
+
+.countdown {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  border-radius: 8px;
+  background: rgba(10, 12, 10, 0.55);
+  -webkit-backdrop-filter: blur(6px) saturate(0.7);
+  backdrop-filter: blur(6px) saturate(0.7);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  animation: fade-in 0.18s ease both;
+  transition: opacity 0.45s ease;
+}
+
+.countdown.leaving { opacity: 0; }
+
+.countdown-number {
+  font-family: var(--display);
+  font-size: clamp(6rem, 34vw, 11rem);
+  font-weight: 400;
+  line-height: 1;
+  color: #ededeb;
+  text-shadow: 0 10px 44px rgba(0, 0, 0, 0.55);
+}
+
+.countdown-number.go {
+  color: #b4d18f;
+  font-size: clamp(4.5rem, 26vw, 8.5rem);
+}
+
+.countdown-number.pop {
+  animation: countdown-pop 0.92s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes countdown-pop {
+  0% { opacity: 0; transform: scale(2.1); }
+  18% { opacity: 1; transform: scale(1); }
+  72% { opacity: 1; transform: scale(0.94); }
+  100% { opacity: 0.25; transform: scale(0.86); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .countdown { animation: none; transition: none; }
+  .countdown-number.pop { animation: none; }
+}

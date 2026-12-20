@@ -13,6 +13,8 @@ const overlayEl = document.getElementById('overlay');
 const overlayTitle = document.getElementById('overlay-title');
 const overlayText = document.getElementById('overlay-text');
 const overlayBtn = document.getElementById('overlay-btn');
+const countdownEl = document.getElementById('countdown');
+const countdownNumberEl = document.getElementById('countdown-number');
 const rivalStat = document.getElementById('rival-stat');
 const rivalScoreEl = document.getElementById('rival-score');
 const newGameBtn = document.getElementById('new-game');
@@ -72,6 +74,8 @@ const INACTIVITY_RESPONSE_MS = 5000;
 const INACTIVITY_CHECK_MS = 250;
 const ACTIVITY_HEARTBEAT_MS = 2000;
 const ACTIVITY_SEND_GAP_MS = 1000;
+const COUNTDOWN_MS = 3200;
+const GO_HOLD_MS = 550;
 
 const DIRS = {
   up: [-1, 0],
@@ -126,6 +130,9 @@ let isHost = false;
 let duelActive = false;
 let duelEnded = false;
 let duelStarting = false;
+let countdownActive = false;
+let countdownTimer = null;
+let countdownHideTimer = null;
 let rivalScore = 0;
 let inactivityTimer = null;
 let lastLocalActivityAt = 0;
@@ -744,7 +751,7 @@ function updateBestScore() {
 }
 
 function slide(dir) {
-  if (busy || !overlayEl.classList.contains('hidden')) return;
+  if (countdownActive || busy || !overlayEl.classList.contains('hidden')) return;
 
   const [dr, dc] = DIRS[dir];
   const prev = grid;
@@ -860,7 +867,7 @@ function sendState(extra) {
 }
 
 function sendActivity(force) {
-  if (!duelActive || duelEnded) return;
+  if (countdownActive || !duelActive || duelEnded) return;
   const now = Date.now();
   if (!force && now - lastActivitySentAt < ACTIVITY_SEND_GAP_MS) return;
   lastActivitySentAt = now;
@@ -962,7 +969,7 @@ function waitForInactiveRival() {
 }
 
 function noteActivity() {
-  if (!duelActive || duelEnded) return;
+  if (countdownActive || !duelActive || duelEnded) return;
   const now = Date.now();
   const returning = inactivityPending || now - lastLocalActivityAt >= INACTIVITY_WARNING_MS;
   lastLocalActivityAt = now;
@@ -975,7 +982,7 @@ function noteActivity() {
 }
 
 function tickInactivity() {
-  if (!duelActive || duelEnded) return;
+  if (countdownActive || !duelActive || duelEnded) return;
   const now = Date.now();
   const idle = now - lastLocalActivityAt;
 
@@ -1777,8 +1784,8 @@ function startDirectDuel(targetId) {
     clearTimeout(duelConnectTimer);
     duelConnectTimer = null;
     const seed = Math.floor(Math.random() * 0xFFFFFFFF) >>> 0;
-    c.send({ type: 'start', seed });
-    startDuel(seed, true);
+    c.send({ type: 'start', seed, delayMs: COUNTDOWN_MS });
+    startDuel(seed, true, COUNTDOWN_MS);
   });
 
   c.on('data', handleData);
@@ -1799,7 +1806,8 @@ function startDirectDuel(targetId) {
 function handleData(msg) {
   if (!msg || typeof msg !== 'object') return;
   if (msg.type === 'start' && !isHost && !duelActive) {
-    startDuel(Number(msg.seed) >>> 0, false);
+    const delayMs = Math.min(10000, Math.max(0, Number(msg.delayMs) || COUNTDOWN_MS));
+    startDuel(Number(msg.seed) >>> 0, false, delayMs);
     return;
   }
   if (msg.type === 'activity' && duelActive) {
@@ -1837,6 +1845,7 @@ function handleData(msg) {
 
 function onConnClose() {
   if (!duelActive || duelEnded) return;
+  cancelCountdown();
   duelEnded = true;
   busy = true;
   stopInactivityTracking();
@@ -1846,7 +1855,7 @@ function onConnClose() {
   });
 }
 
-function startDuel(seed, host) {
+function startDuel(seed, host, delayMs) {
   clearTimeout(duelConnectTimer);
   duelConnectTimer = null;
   expectedDuelPeer = null;
@@ -1866,12 +1875,67 @@ function startDuel(seed, host) {
   renderPlayers();
   rng = mulberry32(seed);
   start();
+  beginCountdown(delayMs);
+}
+
+function beginCountdown(delayMs) {
+  delayMs = Math.min(10000, Math.max(0, Number(delayMs) || COUNTDOWN_MS));
+  cancelCountdown();
+  countdownActive = true;
+  busy = true;
+  countdownEl.classList.remove('hidden', 'leaving');
+  const endsAt = performance.now() + delayMs;
+  let shown = '';
+  const tick = () => {
+    const remaining = endsAt - performance.now();
+    if (remaining <= 0) {
+      finishCountdown();
+      return;
+    }
+    const label = String(Math.min(3, Math.ceil(remaining / (COUNTDOWN_MS / 3))));
+    if (label !== shown) {
+      shown = label;
+      countdownNumberEl.textContent = label;
+      countdownNumberEl.classList.remove('go');
+      flash(countdownNumberEl, 'pop');
+    }
+    countdownTimer = setTimeout(tick, Math.min(50, remaining));
+  };
+  tick();
+}
+
+function finishCountdown() {
+  countdownTimer = null;
+  countdownActive = false;
+  countdownNumberEl.textContent = 'go!';
+  countdownNumberEl.classList.add('go');
+  flash(countdownNumberEl, 'pop');
+  countdownEl.classList.add('leaving');
+  countdownHideTimer = setTimeout(() => {
+    countdownHideTimer = null;
+    countdownEl.classList.add('hidden');
+    countdownEl.classList.remove('leaving');
+  }, GO_HOLD_MS);
+  if (!duelActive || duelEnded) return;
+  busy = false;
   startInactivityTracking();
   sendState();
 }
 
+function cancelCountdown() {
+  if (countdownTimer) clearTimeout(countdownTimer);
+  if (countdownHideTimer) clearTimeout(countdownHideTimer);
+  countdownTimer = null;
+  countdownHideTimer = null;
+  countdownActive = false;
+  countdownEl.classList.add('hidden');
+  countdownEl.classList.remove('leaving');
+}
+
+
 function endDuel(result, text) {
   if (duelEnded) return;
+  cancelCountdown();
   duelEnded = true;
   busy = true;
   stopInactivityTracking();
@@ -1887,6 +1951,7 @@ function endDuel(result, text) {
 }
 
 function exitDuel() {
+  cancelCountdown();
   stopInactivityTracking();
   if (duelActive && !duelEnded && conn && conn.open) {
     try { conn.send({ type: 'forfeit' }); } catch (e) {}
