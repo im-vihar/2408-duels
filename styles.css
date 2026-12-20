@@ -731,6 +731,12 @@ body {
   color: var(--muted);
 }
 
+.shortcuts-note {
+  min-height: 0;
+  margin: 0;
+  line-height: 1.5;
+}
+
 .settings-card .modal-close {
   display: block;
   margin: 1rem auto 0;
@@ -944,6 +950,15 @@ body {
   font-size: 0.82rem;
 }
 
+.player-index {
+  flex: none;
+  width: 0.8rem;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
 .player-label {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -996,6 +1011,7 @@ body {
 }
 
 .player-row .btn.is-sent {
+  min-width: 6.6rem;
   border-color: var(--accent-border);
   background: var(--accent-tint);
   color: var(--accent);
@@ -1306,6 +1322,53 @@ body {
   color: var(--muted);
 }
 
+.overlay .overlay-series {
+  margin: -0.35rem 0 0.7rem;
+  font-family: var(--display);
+  font-size: 0.95rem;
+  color: var(--text);
+}
+
+.overlay-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: center;
+}
+
+.overlay-actions .btn {
+  min-height: 2.5rem;
+  padding: 0.55rem 1rem;
+}
+
+#rematch-btn[aria-pressed="true"] {
+  background: var(--accent-hover);
+  box-shadow: inset 0 0 0 2px var(--on-accent);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+  transform: none;
+}
+
+.btn:disabled:hover { background: var(--accent); }
+.btn.ghost:disabled:hover { background: transparent; }
+
+.overlay .rematch-countdown {
+  margin: 0 0 0.5rem;
+  font-family: var(--display);
+  font-size: 3rem;
+  line-height: 1;
+  color: var(--accent);
+}
+
+.overlay .rematch-status {
+  margin: 0.6rem 0 0;
+  min-height: 1em;
+}
+
 .note {
   margin: 0 0 1.35rem;
   font-size: 0.75rem;
@@ -1571,4 +1634,64 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .countdown { animation: none; transition: none; }
   .countdown-number.pop { animation: none; }
+}
+
+.lobby-rematch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.6rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.lobby-rematch-text {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.lobby-rematch .btn {
+  font-family: inherit;
+  font-size: 0.78rem;
+  padding: 0.45rem 0.9rem;
+  white-space: nowrap;
+}
+#lobby-rematch-btn[aria-pressed="true"] {
+  background: var(--accent-hover);
+  box-shadow: inset 0 0 0 2px var(--on-accent);
+}
+#rematch-toast-text { color: inherit; font-weight: 400; }
+
+/* best score brackets + mobile swipe polish */
+.player-best {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+.player-best:empty { display: none; }
+.player-label { min-width: 0; }
+
+html, body { overscroll-behavior-y: contain; }
+body { min-height: 100dvh; }
+.board {
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.duel-panel { overscroll-behavior: contain; }
+.chat-messages, .player-list { overscroll-behavior: contain; }
+
+@media (max-width: 1080px) {
+  .duel-panel {
+    height: 100dvh;
+    padding-bottom: calc(1.25rem + env(safe-area-inset-bottom));
+  }
+  /* 16px inputs stop iOS auto-zooming the page on focus */
+  .chat-input, .settings-input, .flag-search { font-size: 16px; }
+}
+
+@media (max-width: 430px) {
+  body { padding: 1rem 0.75rem 2rem; }
+  .meta-row .hud { gap: 0.75rem; }
+  .stat { min-width: 3rem; }
+  .invite-toast { max-width: calc(100vw - 1.5rem); }
 }

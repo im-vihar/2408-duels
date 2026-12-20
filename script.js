@@ -13,6 +13,18 @@ const overlayEl = document.getElementById('overlay');
 const overlayTitle = document.getElementById('overlay-title');
 const overlayText = document.getElementById('overlay-text');
 const overlayBtn = document.getElementById('overlay-btn');
+const overlaySeriesEl = document.getElementById('overlay-series');
+const rematchBtn = document.getElementById('rematch-btn');
+const rematchStatusEl = document.getElementById('rematch-status');
+const rematchCountdownEl = document.getElementById('rematch-countdown');
+const lobbyRematchEl = document.getElementById('lobby-rematch');
+const lobbyRematchText = document.getElementById('lobby-rematch-text');
+const lobbyRematchBtn = document.getElementById('lobby-rematch-btn');
+const rematchToast = document.getElementById('rematch-toast');
+const rematchToastName = document.getElementById('rematch-toast-name');
+const rematchToastText = document.getElementById('rematch-toast-text');
+const rematchAcceptBtn = document.getElementById('rematch-accept');
+const rematchDeclineBtn = document.getElementById('rematch-decline');
 const countdownEl = document.getElementById('countdown');
 const countdownNumberEl = document.getElementById('countdown-number');
 const rivalStat = document.getElementById('rival-stat');
@@ -84,6 +96,8 @@ const ACTIVITY_HEARTBEAT_MS = 2000;
 const ACTIVITY_SEND_GAP_MS = 1000;
 const COUNTDOWN_MS = 3200;
 const GO_HOLD_MS = 550;
+const REMATCH_COUNTDOWN_MS = 3000;
+const REMATCH_REQUEST_MS = 30000;
 
 const DIRS = {
   up: [-1, 0],
@@ -143,6 +157,26 @@ let countdownTimer = null;
 let countdownHideTimer = null;
 let rivalScore = 0;
 let rivalName = 'rival';
+let rivalBest = null;
+let bestPushTimer = null;
+let myWins = 0;
+let rivalWins = 0;
+let myRematchVote = false;
+let rivalRematchVote = false;
+let rematchPhase = 'none'; // none | voting | countdown | starting | unavailable
+let rematchTimer = null;
+let rematchEndsAt = 0;
+let rematchNote = '';
+let pendingRematchSeed = null;
+let rivalId = null;
+let atHome = false;
+let rivalAtHome = false;
+let rivalUnavailable = false;
+let sessionCleanEnd = false;
+let chatHistory = [];
+let chatHistoryFor = null;
+let rematchRequestTimer = null;
+let rematchToastTimer = null;
 let lastChatSentAt = 0;
 let lastChatReceivedAt = 0;
 let inactivityTimer = null;
@@ -161,6 +195,10 @@ let pendingInviteTimer = null;
 let expectedDuelPeer = null;
 let duelConnectTimer = null;
 let inviteToastTimer = null;
+let notificationSeq = 0;
+let inviteNotificationSeq = 0;
+let rematchNotificationSeq = 0;
+let rematchNotificationKey = '';
 
 const modalTimers = new WeakMap();
 const MODAL_LEAVE_MS = 200;
@@ -188,6 +226,29 @@ function cleanName(value) {
 
 function nameKey(value) {
   return cleanName(value).toLowerCase();
+}
+
+function cleanBest(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.min(10000000, Math.floor(n));
+}
+
+function bestSuffix(value) {
+  const b = cleanBest(value);
+  return b ? ' (' + b + ')' : '';
+}
+
+function bestTitle(value) {
+  const b = cleanBest(value);
+  return b ? "this user's best score played was " + b : '';
+}
+
+function renderChatTitle() {
+  chatTitle.textContent = rivalName + bestSuffix(rivalBest);
+  const title = bestTitle(rivalBest);
+  if (title) chatTitle.title = title;
+  else chatTitle.removeAttribute('title');
 }
 
 function isNameTakenByOther(value, excludeId = myId) {
@@ -496,7 +557,10 @@ function updateFlagUI() {
 
 function renderIdentity() {
   const name = myName || 'player';
-  identityNameEl.textContent = name;
+  identityNameEl.textContent = name + bestSuffix(best);
+  const ownTitle = bestTitle(best);
+  if (ownTitle) lobbyIdentityBtn.title = ownTitle;
+  else lobbyIdentityBtn.removeAttribute('title');
   if (identityCountry !== myCountry) {
     identityCountry = myCountry;
     identityFlagEl.textContent = '';
@@ -567,16 +631,18 @@ function pushProfile() {
     if (self) {
       self.name = myName;
       self.country = myCountry;
+      self.best = cleanBest(best);
     }
     broadcastRoster();
   } else if (lobbyOnline && lobbyConn && lobbyConn.open) {
-    lobbySend({ type: 'profile', name: myName, country: myCountry });
+    lobbySend({ type: 'profile', name: myName, country: myCountry, best: cleanBest(best) });
   }
 
   const mine = roster.find((u) => u.id === myId);
   if (mine) {
     mine.name = myName;
     mine.country = myCountry;
+    mine.best = cleanBest(best);
     renderPlayers();
   }
 }
@@ -722,6 +788,11 @@ function show(title, text, label, fn) {
   overlayTitle.textContent = title;
   overlayText.textContent = text;
   overlayBtn.textContent = label;
+  overlayBtn.className = 'btn';
+  overlaySeriesEl.classList.add('hidden');
+  rematchBtn.classList.add('hidden');
+  rematchStatusEl.classList.add('hidden');
+  rematchCountdownEl.classList.add('hidden');
   overlayBtn.onclick = () => {
     overlayEl.classList.add('hidden');
     fn();
@@ -755,6 +826,12 @@ function updateBestScore() {
   best = score;
   bestEl.textContent = best;
   try { localStorage.setItem('2048-best', best); } catch (e) {}
+  renderIdentity();
+  clearTimeout(bestPushTimer);
+  bestPushTimer = setTimeout(() => {
+    pushProfile();
+    send({ type: 'best', best: cleanBest(best) });
+  }, 800);
   if (duelActive && !duelEnded) {
     bestStat.classList.remove('hidden');
     flash(bestStat, 'bump');
@@ -862,7 +939,7 @@ function start() {
 }
 
 function startGame() {
-  if (duelActive) exitDuel();
+  if (duelActive || atHome) exitDuel();
   bestStat.classList.remove('hidden');
   rng = Math.random;
   start();
@@ -877,7 +954,11 @@ function cleanChatText(text) {
   return clean ? censorProfanity(clean) : '';
 }
 
-function addChatMessage(who, text) {
+function addChatMessage(who, text, record = true) {
+  if (record) {
+    chatHistory.push({ who, text });
+    if (chatHistory.length > 200) chatHistory.shift();
+  }
   const row = document.createElement('p');
   row.className = 'chat-message' + (who === 'you' ? ' mine' : '');
   const name = document.createElement('span');
@@ -891,8 +972,15 @@ function addChatMessage(who, text) {
   chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
+function renderChatHistory() {
+  chatMessages.textContent = '';
+  for (const m of chatHistory) addChatMessage(m.who, m.text, false);
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+
 function showChat() {
-  chatTitle.textContent = rivalName;
+  renderChatHistory();
+  renderChatTitle();
   chatStatus.textContent = duelEnded ? 'duel over. chat still open.' : 'dueling';
   lobbyView.classList.add('hidden');
   chatView.classList.remove('hidden');
@@ -903,13 +991,12 @@ function hideChat() {
   chatView.classList.add('hidden');
   lobbyView.classList.remove('hidden');
   duelPanel.setAttribute('aria-label', 'available players for duels');
-  chatMessages.textContent = '';
   chatInput.value = '';
 }
 
 function sendState(extra) {
   if (!duelActive || duelEnded) return;
-  send({ type: 'state', score, ...(extra || {}) });
+  send({ type: 'state', score, best: cleanBest(best), ...(extra || {}) });
 }
 
 function sendActivity(force) {
@@ -1132,10 +1219,17 @@ function createPlayerRow(id) {
   const nameWrap = document.createElement('span');
   nameWrap.className = 'player-name';
 
+  const indexEl = document.createElement('span');
+  indexEl.className = 'player-index';
+  indexEl.setAttribute('aria-hidden', 'true');
+
   const label = document.createElement('span');
   label.className = 'player-label';
 
-  nameWrap.append(label);
+  const bestEl2 = document.createElement('span');
+  bestEl2.className = 'player-best';
+
+  nameWrap.append(indexEl, label, bestEl2);
 
   const btn = document.createElement('button');
   btn.className = 'btn';
@@ -1153,8 +1247,9 @@ function createPlayerRow(id) {
   });
 
   return {
-    id, row, nameWrap, label, btn,
+    id, row, nameWrap, indexEl, label, bestEl: bestEl2, btn,
     name: '',
+    best: null,
     flagCode: null,
     leaving: false,
     leaveTimer: null,
@@ -1170,7 +1265,13 @@ function cancelEntryFlip(entry) {
   entry.flipAnim = null;
 }
 
-function updatePlayerRow(entry, user) {
+function updatePlayerRow(entry, user, index) {
+  const shortcut = index < 9 ? String(index + 1) : '';
+  if (entry.indexEl.textContent !== shortcut) entry.indexEl.textContent = shortcut;
+  entry.indexEl.classList.toggle('hidden', !shortcut);
+  if (shortcut) entry.btn.setAttribute('aria-keyshortcuts', shortcut);
+  else entry.btn.removeAttribute('aria-keyshortcuts');
+
   const country = user.country || '';
   if (entry.flagCode !== country) {
     entry.flagCode = country;
@@ -1190,8 +1291,17 @@ function updatePlayerRow(entry, user) {
     if (hadName) flash(entry.label, 'name-change');
   }
 
+  const userBest = cleanBest(user.best);
+  if (entry.best !== userBest) {
+    entry.best = userBest;
+    entry.bestEl.textContent = userBest ? '(' + userBest + ')' : '';
+  }
+  const title = bestTitle(userBest);
+  if (title) entry.nameWrap.title = title;
+  else entry.nameWrap.removeAttribute('title');
+
   const isTarget = Boolean(sentInvite && sentInvite.id === user.id);
-  const label = isTarget ? 'sent...' : 'invite';
+  const label = isTarget ? 'invitation sent' : 'invite';
   if (entry.btn.textContent !== label) {
     entry.btn.textContent = label;
     if (isTarget) flash(entry.btn, 'sent-pop');
@@ -1228,6 +1338,7 @@ function startPlayerLeave(id, entry) {
   entry.row.classList.remove('entering');
   entry.row.style.removeProperty('--enter-delay');
   entry.row.classList.add('leaving');
+  entry.indexEl.classList.add('hidden');
   entry.btn.disabled = true;
 
   const style = getComputedStyle(entry.row);
@@ -1270,10 +1381,14 @@ function markPlayerEntering(entry, index) {
   entry.row.classList.add('entering');
 }
 
-function renderPlayers() {
-  const sorted = roster
+function lobbyPlayers() {
+  return roster
     .filter((user) => user.id !== myId)
     .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function renderPlayers() {
+  const sorted = lobbyPlayers();
   const activeIds = new Set(sorted.map((user) => user.id));
 
   const beforeRects = new Map();
@@ -1297,7 +1412,7 @@ function renderPlayers() {
 
   const activeEntries = [];
   const entering = [];
-  for (const user of sorted) {
+  for (const [index, user] of sorted.entries()) {
     let entry = playerRows.get(user.id);
     let fresh = false;
     if (!entry) {
@@ -1310,7 +1425,7 @@ function renderPlayers() {
     } else if (!entry.row.isConnected) {
       fresh = true;
     }
-    updatePlayerRow(entry, user);
+    updatePlayerRow(entry, user, index);
     activeEntries.push(entry);
     if (fresh) entering.push(entry);
   }
@@ -1381,7 +1496,8 @@ function broadcastRoster() {
   const users = [...lobbyUsers.entries()].map(([id, u]) => ({
     id,
     name: u.name,
-    country: u.country || ''
+    country: u.country || '',
+    best: cleanBest(u.best)
   }));
   for (const [id, u] of lobbyUsers) {
     if (id === myId) {
@@ -1410,6 +1526,7 @@ function routeLobby(fromId, msg) {
   if (msg.type === 'profile') {
     if (typeof msg.name === 'string') from.name = filterName(msg.name);
     if (typeof msg.country === 'string') from.country = cleanCountry(msg.country);
+    if ('best' in msg) from.best = cleanBest(msg.best);
     broadcastRoster();
     return;
   }
@@ -1421,7 +1538,7 @@ function routeLobby(fromId, msg) {
       deliverTo(fromId, { type: 'declined', from: toId, reason: 'offline' });
       return;
     }
-    deliverTo(toId, { type: 'invite', from: fromId, fromName: from.name });
+    deliverTo(toId, { type: 'invite', from: fromId, fromName: from.name, fromBest: cleanBest(from.best) });
     return;
   }
 
@@ -1458,6 +1575,7 @@ function acceptLobbyClient(c) {
       lobbyUsers.set(id, {
         name: filterName(msg.name),
         country: cleanCountry(msg.country),
+        best: cleanBest(msg.best),
         conn: c,
         lastSeen: Date.now()
       });
@@ -1534,7 +1652,7 @@ function connectToLobbyHost() {
     clearTimeout(openTimer);
     lobbyOnline = true;
     setLobbyStatus('online');
-    c.send({ type: 'hello', id: myId, name: myName, country: myCountry });
+    c.send({ type: 'hello', id: myId, name: myName, country: myCountry, best: cleanBest(best) });
     clearInterval(lobbyPingTimer);
     lobbyPingTimer = setInterval(() => {
       if (lobbyConn && lobbyConn.open) lobbyConn.send({ type: 'ping' });
@@ -1597,6 +1715,7 @@ function ensureLobby() {
     lobbyUsers = new Map([[myId, {
       name: myName,
       country: myCountry,
+      best: cleanBest(best),
       conn: null,
       lastSeen: Date.now()
     }]]);
@@ -1679,6 +1798,7 @@ function failDuelConnect() {
 }
 
 function showInviteToast() {
+  inviteNotificationSeq = ++notificationSeq;
   clearTimeout(inviteToastTimer);
   inviteToastTimer = null;
   inviteToast.classList.remove('hidden', 'closing');
@@ -1717,10 +1837,44 @@ function inviteUser(user) {
   }, 30000);
 }
 
+function acceptPendingInvite() {
+  if (!pendingInvite) return;
+  const inv = pendingInvite;
+  clearPendingInvite();
+  if (duelActive || duelStarting) {
+    lobbySend({ type: 'decline', to: inv.from });
+    return;
+  }
+  endSessionUnavailable();
+  duelStarting = true;
+  rivalName = inv.name || 'rival';
+  rivalBest = cleanBest(inv.best);
+  rivalId = inv.from;
+  expectedDuelPeer = inv.from;
+  lobbySend({ type: 'accept', to: inv.from });
+  closeDuelPanel();
+  renderPlayers();
+  clearTimeout(duelConnectTimer);
+  duelConnectTimer = setTimeout(() => {
+    if (duelStarting && !duelActive) failDuelConnect();
+  }, 10000);
+}
+
+function declinePendingInvite() {
+  if (!pendingInvite) return;
+  const inv = pendingInvite;
+  clearPendingInvite();
+  lobbySend({ type: 'decline', to: inv.from });
+}
+
 function onInviteAccepted(fromId) {
   if (!sentInvite || sentInvite.id !== fromId) return;
   clearInviteTimer();
   rivalName = sentInvite.name || 'rival';
+  const rivalUser = roster.find((u) => u.id === fromId);
+  rivalBest = rivalUser ? cleanBest(rivalUser.best) : null;
+  endSessionUnavailable();
+  rivalId = fromId;
   sentInvite = null;
   setLobbyHint('');
   renderPlayers();
@@ -1734,9 +1888,20 @@ function onLobbyMessage(msg) {
   if (msg.type === 'roster' && Array.isArray(msg.users)) {
     roster = msg.users
       .filter((u) => u && typeof u.id === 'string')
-      .map((u) => ({ id: u.id, name: filterName(u.name), country: cleanCountry(u.country) }));
+      .map((u) => ({ id: u.id, name: filterName(u.name), country: cleanCountry(u.country), best: cleanBest(u.best) }));
     if (pendingInvite && !roster.some((u) => u.id === pendingInvite.from)) {
       clearPendingInvite();
+    }
+    if (rivalId && conn && !duelActive && roster.some((u) => u.id === myId) &&
+        !roster.some((u) => u.id === rivalId)) {
+      onRivalGone();
+    }
+    if (rivalId) {
+      const rivalUser = roster.find((u) => u.id === rivalId);
+      if (rivalUser && cleanBest(rivalUser.best) !== rivalBest) {
+        rivalBest = cleanBest(rivalUser.best);
+        renderChatTitle();
+      }
     }
     renderPlayers();
     checkNameTaken();
@@ -1761,8 +1926,11 @@ function onLobbyMessage(msg) {
       lobbySend({ type: 'decline', to: fromId });
       return;
     }
-    pendingInvite = { from: fromId, name: filterName(msg.fromName) };
-    inviteNameEl.textContent = pendingInvite.name;
+    pendingInvite = { from: fromId, name: filterName(msg.fromName), best: cleanBest(msg.fromBest) };
+    inviteNameEl.textContent = pendingInvite.name + bestSuffix(pendingInvite.best);
+    const inviteTitle = bestTitle(pendingInvite.best);
+    if (inviteTitle) inviteNameEl.title = inviteTitle;
+    else inviteNameEl.removeAttribute('title');
     showInviteToast();
     clearTimeout(pendingInviteTimer);
     pendingInviteTimer = setTimeout(() => {
@@ -1800,6 +1968,7 @@ function handleIncomingDuel(c) {
     return;
   }
   conn = c;
+  rivalId = c.peer;
   c.on('data', handleData);
   c.on('close', () => {
     if (conn !== c) return;
@@ -1831,7 +2000,7 @@ function startDirectDuel(targetId) {
     clearTimeout(duelConnectTimer);
     duelConnectTimer = null;
     const seed = Math.floor(Math.random() * 0xFFFFFFFF) >>> 0;
-    c.send({ type: 'start', seed, delayMs: COUNTDOWN_MS });
+    c.send({ type: 'start', seed, delayMs: COUNTDOWN_MS, best: cleanBest(best) });
     startDuel(seed, true, COUNTDOWN_MS);
   });
 
@@ -1853,17 +2022,58 @@ function startDirectDuel(targetId) {
 function handleData(msg) {
   if (!msg || typeof msg !== 'object') return;
   if (msg.type === 'start' && !isHost && !duelActive) {
+    if ('best' in msg) rivalBest = cleanBest(msg.best);
+    send({ type: 'best', best: cleanBest(best) });
     const delayMs = Math.min(10000, Math.max(0, Number(msg.delayMs) || COUNTDOWN_MS));
     startDuel(Number(msg.seed) >>> 0, false, delayMs);
     return;
   }
-  if (msg.type === 'chat' && duelActive) {
+  if (msg.type === 'best') {
+    const b = cleanBest(msg.best);
+    if (b !== rivalBest) {
+      rivalBest = b;
+      renderChatTitle();
+    }
+    return;
+  }
+  if (msg.type === 'rematch') {
+    onRematchVote(msg.vote);
+    return;
+  }
+  if (msg.type === 'rematch-go') {
+    onRematchGo(msg);
+    return;
+  }
+  if (msg.type === 'rematch-ready') {
+    onRematchReady();
+    return;
+  }
+  if (msg.type === 'rematch-declined') {
+    onRematchDeclined(msg.reason);
+    return;
+  }
+  if (msg.type === 'presence') {
+    if (msg.state === 'home') {
+      rivalAtHome = true;
+      if (duelEnded) renderRematch();
+    }
+    return;
+  }
+  if (msg.type === 'rematch-unavailable' || msg.type === 'leave') {
+    sessionCleanEnd = true;
+    if (duelActive && !duelEnded) endDuel('win', 'rival forfeited.');
+    rivalUnavailable = true;
+    rematchUnavailable('rival unavailable. no rematch.');
+    return;
+  }
+  if (msg.type === 'chat' && (duelActive || atHome)) {
     const now = Date.now();
     if (now - lastChatReceivedAt < 500) return;
     const text = cleanChatText(msg.text);
     if (!text) return;
     lastChatReceivedAt = now;
     addChatMessage(rivalName, text);
+    if (atHome) setLobbyHint('new message from ' + rivalName + '.');
     return;
   }
   if (msg.type === 'activity' && duelActive) {
@@ -1894,25 +2104,47 @@ function handleData(msg) {
       rivalScore = msg.score;
       rivalScoreEl.textContent = rivalScore;
     }
+    if ('best' in msg && cleanBest(msg.best) !== rivalBest) {
+      rivalBest = cleanBest(msg.best);
+      renderChatTitle();
+    }
     if (msg.won && !duelEnded) endDuel('lose', 'rival reached 2048 first.');
     else if (msg.over && !duelEnded) endDuelOnPoints(false);
   }
 }
 
 function onConnClose() {
-  if (!duelActive || duelEnded) return;
+  if (!duelActive && !atHome) return;
   cancelCountdown();
+  if (duelEnded || atHome) {
+    if (sessionCleanEnd) {
+      conn = null;
+      renderRematch();
+      return;
+    }
+    onRivalGone();
+    return;
+  }
   duelEnded = true;
   busy = true;
   chatStatus.textContent = 'rival disconnected.';
   stopInactivityTracking();
-  show('duel ended', 'rival disconnected.', 'play solo', () => {
-    exitDuel();
-    startGame();
+  show('duel ended', 'rival disconnected.', 'go to lobby', () => {
+    goHome();
   });
 }
 
-function startDuel(seed, host, delayMs) {
+function startDuel(seed, host, delayMs, isRematch) {
+  if (chatHistoryFor !== rivalId) {
+    chatHistory = [];
+    chatHistoryFor = rivalId;
+  }
+  atHome = false;
+  rivalAtHome = false;
+  rivalUnavailable = false;
+  sessionCleanEnd = false;
+  hideRematchToast();
+  resetRematch(!isRematch);
   clearTimeout(duelConnectTimer);
   duelConnectTimer = null;
   expectedDuelPeer = null;
@@ -1929,6 +2161,7 @@ function startDuel(seed, host, delayMs) {
   duelBtn.textContent = 'leave duel';
   duelPanel.classList.remove('attention');
   showChat();
+  send({ type: 'best', best: cleanBest(best) });
   if (isDuelDrawerMode()) closeDuelPanel();
   renderPlayers();
   rng = mulberry32(seed);
@@ -1977,7 +2210,9 @@ function finishCountdown() {
   }, GO_HOLD_MS);
   if (!duelActive || duelEnded) return;
   busy = false;
-  chatStatus.textContent = 'dueling';
+  chatStatus.textContent = (myWins || rivalWins)
+    ? 'dueling · series ' + myWins + '-' + rivalWins
+    : 'dueling';
   startInactivityTracking();
   sendState();
 }
@@ -1991,6 +2226,382 @@ function cancelCountdown() {
   countdownEl.classList.add('hidden');
   countdownEl.classList.remove('leaving');
 }
+
+
+// Rematch: both vote on the end screen, then a 3s withdraw window there.
+// After that the host sends the seed and the guest acks before the host
+// starts, so a last-second withdraw cancels instead of desyncing. The
+// fresh board then uses the normal 3-2-1 countdown.
+function clearRematchTimer() {
+  if (rematchTimer) clearInterval(rematchTimer);
+  rematchTimer = null;
+  rematchEndsAt = 0;
+}
+
+function sessionLive() {
+  return Boolean(conn && conn.open && rivalId);
+}
+
+function hideRematchToast() {
+  clearTimeout(rematchToastTimer);
+  rematchToastTimer = null;
+  rematchToast.classList.add('hidden');
+  rematchToast.classList.remove('closing');
+}
+
+function clearRematchRequestTimer() {
+  clearTimeout(rematchRequestTimer);
+  rematchRequestTimer = null;
+}
+
+// A lone vote is a request: it expires after 30s, like duel invites.
+function syncRematchTimers() {
+  if (myRematchVote && !rivalRematchVote && rematchPhase === 'voting') {
+    if (!rematchRequestTimer) {
+      rematchRequestTimer = setTimeout(() => {
+        rematchRequestTimer = null;
+        if (!myRematchVote || rivalRematchVote || rematchPhase !== 'voting') return;
+        myRematchVote = false;
+        send({ type: 'rematch', vote: false });
+        rematchNote = 'rematch request expired.';
+        renderRematch();
+      }, REMATCH_REQUEST_MS);
+    }
+  } else {
+    clearRematchRequestTimer();
+  }
+  if (atHome && rivalRematchVote && !myRematchVote && rematchPhase === 'voting') {
+    if (!rematchToastTimer) {
+      rematchToastTimer = setTimeout(() => {
+        rematchToastTimer = null;
+        if (atHome && rivalRematchVote && !myRematchVote && rematchPhase === 'voting') {
+          declineRematch('expired');
+        }
+      }, REMATCH_REQUEST_MS);
+    }
+  } else if (rematchPhase !== 'voting') {
+    clearTimeout(rematchToastTimer);
+    rematchToastTimer = null;
+  }
+}
+
+function resetRematch(clearSeries) {
+  clearRematchTimer();
+  clearRematchRequestTimer();
+  myRematchVote = false;
+  rivalRematchVote = false;
+  rematchPhase = 'none';
+  rematchNote = '';
+  pendingRematchSeed = null;
+  if (clearSeries) {
+    myWins = 0;
+    rivalWins = 0;
+  }
+  renderRematch();
+}
+
+function renderRematch() {
+  const votes = (myRematchVote ? 1 : 0) + (rivalRematchVote ? 1 : 0);
+  const showUi = duelActive && duelEnded && rematchPhase !== 'none';
+  overlaySeriesEl.classList.toggle('hidden', !showUi);
+  rematchBtn.classList.toggle('hidden', !showUi);
+  rematchStatusEl.classList.toggle('hidden', !showUi);
+
+  // Lobby row: rematch from the home page (covers both-home too).
+  const showLobby = atHome && sessionLive() && !rivalUnavailable &&
+    (rematchPhase === 'voting' || rematchPhase === 'countdown' || rematchPhase === 'starting');
+  lobbyRematchEl.classList.toggle('hidden', !showLobby);
+  if (showLobby) {
+    lobbyRematchText.textContent = 'series · you ' + myWins + ' - ' + rivalWins + ' ' + rivalName +
+      (rematchNote ? ' · ' + rematchNote : '');
+    lobbyRematchBtn.disabled = rematchPhase === 'starting';
+    lobbyRematchBtn.setAttribute('aria-pressed', String(myRematchVote));
+    lobbyRematchBtn.textContent = rematchPhase === 'starting' ? 'starting... · 2/2'
+      : rematchPhase === 'countdown' ? 'cancel rematch · 2/2'
+      : myRematchVote ? 'waiting for rival · 1/2'
+      : 'rematch ' + rivalName + ' · ' + votes + '/2';
+  }
+
+  // Mini notification when the rival asks while we are home.
+  const showToast = atHome && sessionLive() && !rivalUnavailable &&
+    ((rematchPhase === 'voting' && rivalRematchVote && !myRematchVote) ||
+     rematchPhase === 'countdown' || rematchPhase === 'starting');
+  rematchToast.classList.toggle('hidden', !showToast);
+  const notificationKey = !showToast ? ''
+    : rematchPhase === 'countdown' ? 'countdown'
+    : rematchPhase === 'voting' && rivalRematchVote && !myRematchVote ? 'voting'
+    : '';
+  if (notificationKey && notificationKey !== rematchNotificationKey) {
+    rematchNotificationSeq = ++notificationSeq;
+  }
+  rematchNotificationKey = notificationKey;
+  if (showToast) {
+    rematchToastName.textContent = rivalName;
+    if (rematchPhase === 'countdown') {
+      const left = Math.max(1, Math.ceil((rematchEndsAt - Date.now()) / 1000));
+      rematchToastText.textContent = 'rematch starting in ' + left + '...';
+      rematchAcceptBtn.classList.add('hidden');
+      rematchDeclineBtn.textContent = 'cancel (n)';
+    } else if (rematchPhase === 'starting') {
+      rematchToastText.textContent = 'starting the rematch...';
+      rematchAcceptBtn.classList.add('hidden');
+      rematchDeclineBtn.textContent = 'cancel (n)';
+      rematchDeclineBtn.disabled = true;
+    } else {
+      rematchToastText.textContent = 'wants a rematch · series ' + myWins + '-' + rivalWins;
+      rematchAcceptBtn.classList.remove('hidden');
+      rematchDeclineBtn.textContent = 'decline (n)';
+      rematchDeclineBtn.disabled = false;
+    }
+  }
+
+  syncRematchTimers();
+  if (!showUi) {
+    rematchCountdownEl.classList.add('hidden');
+    return;
+  }
+  overlaySeriesEl.textContent = 'series · you ' + myWins + ' - ' + rivalWins + ' ' + rivalName;
+  rematchBtn.setAttribute('aria-pressed', String(myRematchVote));
+  rematchCountdownEl.classList.toggle('hidden', rematchPhase !== 'countdown');
+
+  if (rematchPhase === 'unavailable') {
+    rematchBtn.disabled = true;
+    rematchBtn.textContent = 'rematch · ' + votes + '/2';
+    rematchStatusEl.textContent = rematchNote || 'rival unavailable. no rematch.';
+  } else if (rematchPhase === 'starting') {
+    rematchBtn.disabled = true;
+    rematchBtn.textContent = 'starting... · 2/2';
+    rematchStatusEl.textContent = 'starting the rematch...';
+  } else if (rematchPhase === 'countdown') {
+    const remaining = rematchEndsAt - Date.now();
+    rematchBtn.disabled = false;
+    rematchBtn.textContent = 'cancel rematch · 2/2';
+    rematchCountdownEl.textContent = remaining > 0
+      ? String(Math.ceil(remaining / 1000))
+      : '...';
+    rematchStatusEl.textContent = 'both agreed. tap cancel rematch if you changed your mind.';
+  } else {
+    rematchBtn.disabled = false;
+    if (myRematchVote) {
+      rematchBtn.textContent = 'waiting for rival · 1/2';
+      rematchStatusEl.textContent = rematchNote ||
+        (rivalAtHome ? rivalName + ' is on the home page. they got a notification.' : 'you agreed. tap again to withdraw.');
+    } else if (rivalRematchVote) {
+      rematchBtn.textContent = 'rematch · 1/2';
+      rematchStatusEl.textContent = rematchNote || rivalName + ' wants a rematch.';
+    } else {
+      rematchBtn.textContent = 'rematch · 0/2';
+      rematchStatusEl.textContent = rematchNote ||
+        (rivalAtHome ? rivalName + ' went home. rematch will notify them.' : 'rematch if you both want one.');
+    }
+  }
+}
+
+function beginRematchCountdown() {
+  if (rematchPhase === 'countdown' || rematchPhase === 'starting') return;
+  rematchPhase = 'countdown';
+  rematchNote = '';
+  rematchEndsAt = Date.now() + REMATCH_COUNTDOWN_MS;
+  clearInterval(rematchTimer);
+  rematchTimer = setInterval(tickRematchCountdown, 100);
+  chatStatus.textContent = 'rematch agreed...';
+  renderRematch();
+}
+
+function tickRematchCountdown() {
+  if (rematchPhase !== 'countdown') {
+    clearRematchTimer();
+    return;
+  }
+  if (rematchEndsAt - Date.now() > 0) {
+    renderRematch();
+    return;
+  }
+  clearRematchTimer();
+  if (!isHost) {
+    // Guest waits for the host's rematch-go. Withdrawing is still
+    // allowed until it arrives; the host then cancels on our vote.
+    renderRematch();
+    return;
+  }
+  rematchPhase = 'starting';
+  pendingRematchSeed = Math.floor(Math.random() * 0xFFFFFFFF) >>> 0;
+  send({ type: 'rematch-go', seed: pendingRematchSeed, delayMs: COUNTDOWN_MS });
+  renderRematch();
+}
+
+function cancelRematchCountdown(note) {
+  clearRematchTimer();
+  rematchPhase = 'voting';
+  pendingRematchSeed = null;
+  rematchNote = note || '';
+  chatStatus.textContent = 'duel over. chat still open.';
+  renderRematch();
+}
+
+function toggleRematchVote() {
+  if (!duelEnded || !sessionLive() || rivalUnavailable) return;
+  if (rematchPhase === 'none' || rematchPhase === 'unavailable' ||
+      rematchPhase === 'starting') return;
+  if (rematchPhase === 'countdown') {
+    myRematchVote = false;
+    send({ type: 'rematch', vote: false });
+    cancelRematchCountdown('you cancelled the rematch.');
+    return;
+  }
+  myRematchVote = !myRematchVote;
+  rematchNote = '';
+  send({ type: 'rematch', vote: myRematchVote });
+  if (myRematchVote && rivalRematchVote) beginRematchCountdown();
+  else renderRematch();
+}
+
+function onRematchVote(vote) {
+  if (!duelEnded || !sessionLive()) return;
+  if (rematchPhase === 'none' || rematchPhase === 'unavailable') return;
+  vote = Boolean(vote);
+  if (vote === rivalRematchVote) return; // duplicate, ignore
+  const wasCountingDown = rematchPhase === 'countdown' || rematchPhase === 'starting';
+  rivalRematchVote = vote;
+  rematchNote = '';
+  if (!vote && wasCountingDown) {
+    cancelRematchCountdown('rival cancelled the rematch.');
+    return;
+  }
+  if (vote && myRematchVote) beginRematchCountdown();
+  else renderRematch();
+}
+
+function onRematchGo(msg) {
+  if (isHost || !duelEnded || !sessionLive()) return;
+  if (!myRematchVote || !rivalRematchVote) {
+    // We withdrew while the host was starting. Tell them again so
+    // they cancel instead of starting alone.
+    send({ type: 'rematch', vote: false });
+    if (rematchPhase === 'countdown') cancelRematchCountdown('you cancelled the rematch.');
+    return;
+  }
+  const delayMs = Math.min(10000, Math.max(0, Number(msg.delayMs) || COUNTDOWN_MS));
+  send({ type: 'rematch-ready' });
+  startDuel(Number(msg.seed) >>> 0, false, delayMs, true);
+}
+
+function onRematchReady() {
+  if (!isHost || rematchPhase !== 'starting' || pendingRematchSeed === null) return;
+  const seed = pendingRematchSeed;
+  pendingRematchSeed = null;
+  startDuel(seed, true, COUNTDOWN_MS, true);
+}
+
+function rematchUnavailable(note) {
+  if (!duelEnded && !atHome) return;
+  clearRematchTimer();
+  rematchPhase = 'unavailable';
+  pendingRematchSeed = null;
+  rematchNote = note;
+  myRematchVote = false;
+  rivalRematchVote = false;
+  clearRematchRequestTimer();
+  hideRematchToast();
+  chatStatus.textContent = 'rival unavailable.';
+  if (atHome) setLobbyHint(note);
+  renderRematch();
+}
+
+function onRematchDeclined(reason) {
+  if (!duelEnded) return;
+  myRematchVote = false;
+  clearRematchRequestTimer();
+  rematchNote = reason === 'expired'
+    ? 'rematch request expired.'
+    : rivalName + ' declined the rematch.';
+  if (atHome) setLobbyHint(rematchNote);
+  renderRematch();
+}
+
+function declineRematch(reason) {
+  if (rematchPhase === 'countdown') {
+    toggleRematchVote();
+    return;
+  }
+  rivalRematchVote = false;
+  rematchNote = '';
+  send({ type: 'rematch-declined', reason: reason || 'declined' });
+  hideRematchToast();
+  renderRematch();
+}
+
+function acceptRematch() {
+  if (!atHome || !rivalRematchVote || myRematchVote) return;
+  myRematchVote = true;
+  rematchNote = '';
+  send({ type: 'rematch', vote: true });
+  beginRematchCountdown();
+}
+
+// Rival closed the tab / vanished: session and chat history are gone.
+function onRivalGone() {
+  const wasHome = atHome;
+  sessionCleanEnd = true;
+  rivalUnavailable = true;
+  rematchUnavailable('rival unavailable. no rematch.');
+  chatHistory = [];
+  chatHistoryFor = null;
+  chatMessages.textContent = '';
+  const old = conn;
+  conn = null;
+  if (old) { try { old.close(); } catch (e) {} }
+  if (wasHome) {
+    atHome = false;
+    duelEnded = false;
+    busy = false;
+    renderPlayers();
+  }
+  renderRematch();
+}
+
+// End the kept-alive session because we entered solo / another duel.
+// Chat history stays for a later re-duel with the same rival.
+function endSessionUnavailable() {
+  if (!conn && !atHome) return;
+  if (sessionLive()) {
+    try { conn.send({ type: 'rematch-unavailable' }); } catch (e) {}
+  }
+  sessionCleanEnd = true;
+  atHome = false;
+  rivalAtHome = false;
+  const old = conn;
+  conn = null;
+  if (old) { try { old.close(); } catch (e) {} }
+  resetRematch(false);
+  hideRematchToast();
+  renderRematch();
+}
+
+// Go to the home page after a duel, keeping the connection (and chat)
+// alive so the rival can still ask for a rematch by notification.
+function goHome() {
+  if (!duelActive || !duelEnded) return;
+  atHome = true;
+  duelActive = false;
+  overlayEl.classList.add('hidden');
+  busy = true;
+  rivalStat.classList.add('hidden');
+  bestStat.classList.remove('hidden');
+  newGameBtn.classList.remove('hidden');
+  document.body.classList.remove('in-duel');
+  hideChat();
+  duelBtn.textContent = 'duels';
+  send({ type: 'presence', state: 'home' });
+  renderPlayers();
+  renderRematch();
+  if (isDuelDrawerMode()) openDuelPanel();
+}
+
+rematchBtn.addEventListener('click', toggleRematchVote);
+lobbyRematchBtn.addEventListener('click', toggleRematchVote);
+rematchAcceptBtn.addEventListener('click', acceptRematch);
+rematchDeclineBtn.addEventListener('click', () => declineRematch());
 
 // Someone ran out of moves. Duel ends now, more points wins.
 function endDuelOnPoints(iDied) {
@@ -2008,26 +2619,36 @@ function endDuel(result, text) {
   if (duelEnded) return;
   cancelCountdown();
   duelEnded = true;
+  if (result === 'win') myWins++;
+  else if (result === 'lose') rivalWins++;
+  myRematchVote = false;
+  rivalRematchVote = false;
+  rematchPhase = 'voting';
+  rematchNote = '';
   chatStatus.textContent = 'duel over. chat still open.';
   busy = true;
   stopInactivityTracking();
   show(
     result === 'win' ? 'you win' : result === 'draw' ? 'draw' : 'you lose',
     text,
-    'play solo',
+    'go to lobby',
     () => {
-      exitDuel();
-      startGame();
+      goHome();
     }
   );
+  overlayBtn.classList.add('ghost');
+  renderRematch();
 }
 
 function exitDuel() {
   cancelCountdown();
   stopInactivityTracking();
-  if (duelActive && !duelEnded && conn && conn.open) {
+  if (duelActive && conn && conn.open && !duelEnded) {
     try { conn.send({ type: 'forfeit' }); } catch (e) {}
   }
+  // Entering solo / leaving for good: rival's rematch button goes away.
+  endSessionUnavailable();
+  resetRematch(true);
   duelActive = false;
   duelEnded = false;
   duelStarting = false;
@@ -2035,9 +2656,6 @@ function exitDuel() {
   expectedDuelPeer = null;
   clearTimeout(duelConnectTimer);
   duelConnectTimer = null;
-  const old = conn;
-  conn = null;
-  if (old) { try { old.close(); } catch (e) {} }
   rivalScore = 0;
   rivalScoreEl.textContent = '0';
   rivalStat.classList.add('hidden');
@@ -2126,6 +2744,76 @@ function tryCloseSettingsModal() {
   closeSettingsModal();
 }
 
+function isTypingTarget(target) {
+  if (!(target instanceof Element)) return false;
+  return Boolean(target.closest(
+    'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
+  ));
+}
+
+function anyModalVisible() {
+  return [settingsModal, nameModal, rivalInactiveModal]
+    .some((modal) => !modal.classList.contains('hidden'));
+}
+
+// Whichever accept/decline notification appeared most recently wins y/n.
+function topNotification() {
+  const inviteShowing = Boolean(pendingInvite) &&
+    !inviteToast.classList.contains('hidden') &&
+    !inviteToast.classList.contains('closing');
+  const rematchShowing = atHome && sessionLive() && !rivalUnavailable &&
+    !rematchToast.classList.contains('hidden') &&
+    ((rematchPhase === 'voting' && rivalRematchVote && !myRematchVote) ||
+     rematchPhase === 'countdown');
+  if (inviteShowing && rematchShowing) {
+    return inviteNotificationSeq > rematchNotificationSeq ? 'invite' : 'rematch';
+  }
+  if (inviteShowing) return 'invite';
+  if (rematchShowing) return 'rematch';
+  return null;
+}
+
+function lobbyListVisible() {
+  if (duelActive || duelStarting) return false;
+  if (lobbyView.classList.contains('hidden') ||
+      !chatView.classList.contains('hidden')) return false;
+  if (isDuelDrawerMode() && !duelPanel.classList.contains('open')) return false;
+  return true;
+}
+
+function handleShortcutKey(e) {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return false;
+  if (isTypingTarget(e.target) || anyModalVisible()) return false;
+
+  const key = e.key.toLowerCase();
+  if (key === 'y' || key === 'n') {
+    const top = topNotification();
+    if (!top) return false;
+    e.preventDefault();
+    if (top === 'invite') {
+      if (key === 'y') acceptPendingInvite();
+      else declinePendingInvite();
+    } else if (key === 'y') {
+      // During the rematch countdown there is no accept left to press;
+      // swallow y so it cannot fall through to an older notification.
+      if (rematchPhase === 'voting') acceptRematch();
+    } else {
+      declineRematch();
+    }
+    return true;
+  }
+
+  if (/^[1-9]$/.test(key) && lobbyListVisible()) {
+    const user = lobbyPlayers()[Number(key) - 1];
+    if (!user) return false;
+    e.preventDefault();
+    inviteUser(user);
+    return true;
+  }
+
+  return false;
+}
+
 document.addEventListener('keydown', (e) => {
   if (!nameModal.classList.contains('hidden')) {
     if (e.key === 'Escape' && isModalOpen(nameModal)) {
@@ -2148,6 +2836,7 @@ document.addEventListener('keydown', (e) => {
       return;
     }
   }
+  if (handleShortcutKey(e)) return;
   if (isDuelDrawerMode() && duelPanel.classList.contains('open')) return;
   if (!settingsModal.classList.contains('hidden')) return;
   if (e.target instanceof HTMLInputElement) return;
@@ -2164,7 +2853,7 @@ newGameBtn.addEventListener('click', () => {
 
 chatForm.addEventListener('submit', (e) => {
   e.preventDefault();
-  if (!duelActive || !conn || !conn.open) return;
+  if ((!duelActive && !atHome) || !conn || !conn.open) return;
   const now = Date.now();
   if (now - lastChatSentAt < 500) return;
   const text = cleanChatText(chatInput.value);
@@ -2309,50 +2998,59 @@ onboardNameInput.addEventListener('keydown', (e) => {
   }
 });
 
-inviteAcceptBtn.addEventListener('click', () => {
-  if (!pendingInvite) return;
-  const inv = pendingInvite;
-  clearPendingInvite();
-  if (duelActive || duelStarting) {
-    lobbySend({ type: 'decline', to: inv.from });
-    return;
-  }
-  duelStarting = true;
-  rivalName = inv.name || 'rival';
-  expectedDuelPeer = inv.from;
-  lobbySend({ type: 'accept', to: inv.from });
-  closeDuelPanel();
-  renderPlayers();
-  clearTimeout(duelConnectTimer);
-  duelConnectTimer = setTimeout(() => {
-    if (duelStarting && !duelActive) failDuelConnect();
-  }, 10000);
-});
+inviteAcceptBtn.addEventListener('click', acceptPendingInvite);
+inviteDeclineBtn.addEventListener('click', declinePendingInvite);
 
-inviteDeclineBtn.addEventListener('click', () => {
-  if (!pendingInvite) return;
-  const inv = pendingInvite;
-  clearPendingInvite();
-  lobbySend({ type: 'decline', to: inv.from });
-});
+// Mobile swipe: fire as soon as the swipe is clear, not on release,
+// so moves feel instant. One tracked finger, taps do nothing, and
+// touches starting on buttons/inputs are left alone so they still tap.
+let swipeTouch = null;
 
-let sx = 0;
-let sy = 0;
+function swipeDirection(dx, dy) {
+  const ax = Math.abs(dx);
+  const ay = Math.abs(dy);
+  if (Math.max(ax, ay) < 24) return null;
+  // Diagonal-ish swipes wait for a clearer direction instead of guessing.
+  if (Math.max(ax, ay) < Math.min(ax, ay) * 1.15) return null;
+  if (ax > ay) return dx > 0 ? 'right' : 'left';
+  return dy > 0 ? 'down' : 'up';
+}
 
 boardEl.addEventListener('touchstart', (e) => {
-  sx = e.touches[0].clientX;
-  sy = e.touches[0].clientY;
+  if (swipeTouch || e.touches.length !== 1) return;
+  if (e.target.closest('button, input, a, select, textarea')) return;
+  const t = e.touches[0];
+  swipeTouch = { id: t.identifier, x: t.clientX, y: t.clientY, fired: false };
 }, { passive: true });
 
-boardEl.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+boardEl.addEventListener('touchmove', (e) => {
+  if (!swipeTouch) return;
+  // Board owns the gesture: no page scroll or pull-to-refresh fighting it.
+  e.preventDefault();
+  if (swipeTouch.fired) return;
+  const t = [...e.touches].find((touch) => touch.identifier === swipeTouch.id);
+  if (!t) return;
+  const dir = swipeDirection(t.clientX - swipeTouch.x, t.clientY - swipeTouch.y);
+  if (dir) {
+    swipeTouch.fired = true;
+    slide(dir);
+  }
+}, { passive: false });
 
-boardEl.addEventListener('touchend', (e) => {
-  const dx = e.changedTouches[0].clientX - sx;
-  const dy = e.changedTouches[0].clientY - sy;
-  if (Math.abs(dx) < 24 && Math.abs(dy) < 24) return;
-  if (Math.abs(dx) > Math.abs(dy)) slide(dx > 0 ? 'right' : 'left');
-  else slide(dy > 0 ? 'down' : 'up');
-});
+function endSwipe(e) {
+  if (!swipeTouch) return;
+  const t = [...e.changedTouches].find((touch) => touch.identifier === swipeTouch.id);
+  if (!t) return;
+  // Quick flicks that never produced a move event still count.
+  if (!swipeTouch.fired && e.type === 'touchend') {
+    const dir = swipeDirection(t.clientX - swipeTouch.x, t.clientY - swipeTouch.y);
+    if (dir) slide(dir);
+  }
+  swipeTouch = null;
+}
+
+boardEl.addEventListener('touchend', endSwipe);
+boardEl.addEventListener('touchcancel', endSwipe);
 
 for (let r = 0; r < SIZE; r++) {
   for (let c = 0; c < SIZE; c++) {

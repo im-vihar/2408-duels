@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&display=swap">
@@ -60,7 +60,13 @@
             <div class="overlay hidden" id="overlay">
               <h2 id="overlay-title">game over</h2>
               <p id="overlay-text"></p>
-              <button class="btn" id="overlay-btn" type="button">try again</button>
+              <p class="overlay-series hidden" id="overlay-series"></p>
+              <p class="rematch-countdown hidden" id="rematch-countdown" aria-hidden="true">3</p>
+              <div class="overlay-actions">
+                <button class="btn hidden" id="rematch-btn" type="button" aria-pressed="false">rematch · 0/2</button>
+                <button class="btn" id="overlay-btn" type="button">try again</button>
+              </div>
+              <p class="rematch-status hidden" id="rematch-status" aria-live="polite"></p>
             </div>
             <div class="countdown hidden" id="countdown" aria-live="assertive" aria-atomic="true">
               <span class="countdown-number" id="countdown-number">3</span>
@@ -80,6 +86,10 @@
                 <span class="identity-name" id="identity-name"></span>
                 <svg class="identity-pencil" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19.5 8.5a2.12 2.12 0 0 0-3-3L5 17v3Z"/><path d="m13.5 6.5 4 4"/></svg>
               </button>
+            </div>
+            <div class="lobby-rematch hidden" id="lobby-rematch">
+              <p class="lobby-rematch-text" id="lobby-rematch-text"></p>
+              <button class="btn" id="lobby-rematch-btn" type="button" aria-pressed="false">rematch</button>
             </div>
             <div class="player-list" id="player-list" aria-live="polite"></div>
             <p class="modal-hint" id="lobby-hint"></p>
@@ -114,8 +124,16 @@
   <div class="invite-toast hidden" id="invite-toast">
     <p class="invite-text"><span id="invite-name"></span> wants to duel</p>
     <div class="invite-actions">
-      <button class="btn" id="invite-accept" type="button">accept</button>
-      <button class="btn ghost" id="invite-decline" type="button">decline</button>
+      <button class="btn" id="invite-accept" type="button" aria-keyshortcuts="y">accept (y)</button>
+      <button class="btn ghost" id="invite-decline" type="button" aria-keyshortcuts="n">decline (n)</button>
+    </div>
+  </div>
+
+  <div class="invite-toast hidden" id="rematch-toast">
+    <p class="invite-text"><span id="rematch-toast-name"></span> <span id="rematch-toast-text">wants a rematch</span></p>
+    <div class="invite-actions">
+      <button class="btn" id="rematch-accept" type="button" aria-keyshortcuts="y">accept (y)</button>
+      <button class="btn ghost" id="rematch-decline" type="button" aria-keyshortcuts="n">decline (n)</button>
     </div>
   </div>
 
@@ -169,6 +187,11 @@
         </div>
         <p class="name-error settings-name-error" id="settings-name-error"></p>
         <p class="settings-note flag-note" id="flag-note"></p>
+      </div>
+
+      <div class="settings-group">
+        <span class="settings-label">keyboard</span>
+        <p class="settings-note shortcuts-note">y / n respond to notifications.<br>1-9 invite that player in the lobby.</p>
       </div>
 
       <button class="btn ghost danger reset-btn" id="reset-data" type="button">reset all data</button>
