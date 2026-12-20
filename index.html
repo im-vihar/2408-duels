@@ -7,43 +7,195 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&display=swap">
   <link rel="stylesheet" href="https://fonts.cdnfonts.com/css/matcha-cih">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="styles.css">
+  <script>
+    try {
+      const savedTheme = localStorage.getItem('2048-theme');
+      if (savedTheme === 'light' || savedTheme === 'dark') document.documentElement.dataset.theme = savedTheme;
+    } catch (e) {}
+  </script>
   <title>2048</title>
-  <meta name="description" content="2048, the tile game: slide matching numbers together and reach 2048.">
+  <meta name="description" content="2048 with duels. slide tiles, merge numbers, beat your rival to 2048.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='18' fill='%23b4d18f'/%3E%3Ctext x='50' y='69' font-family='Helvetica Neue,Helvetica,Arial,sans-serif' font-size='58' font-weight='700' fill='%231c2418' text-anchor='middle'%3E2%3C/text%3E%3C/svg%3E">
 </head>
 <body>
-  <header class="topbar">
-    <span class="logo">2048</span>
-  </header>
+  <div class="play-layout">
+    <div class="game-column">
+      <header class="topbar">
+        <span class="logo">2048</span>
+        <button class="icon-btn" id="settings-btn" type="button" aria-label="settings" title="settings">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h7M15 18h5"/>
+            <circle cx="16" cy="6" r="2"/>
+            <circle cx="8" cy="12" r="2"/>
+            <circle cx="13" cy="18" r="2"/>
+          </svg>
+        </button>
+      </header>
 
-  <p class="credit">by <a href="https://vihar.cc" target="_blank" rel="noopener">vihar modugula</a></p>
-  <p class="note">arrow keys / wasd / swipe to move</p>
+      <div class="meta-row">
+        <p class="credit">by <a href="https://vihar.cc" target="_blank" rel="noopener">vihar modugula</a></p>
+        <div class="hud">
+          <div class="stat">
+            <span class="stat-label">score</span>
+            <span class="score-value" id="score">0</span>
+          </div>
+          <div class="stat" id="best-stat">
+            <span class="stat-label">best</span>
+            <span class="score-value" id="best">0</span>
+          </div>
+          <div class="stat hidden" id="rival-stat">
+            <span class="stat-label">rival</span>
+            <span class="score-value" id="rival-score">0</span>
+          </div>
+          <button class="btn" id="new-game" type="button">new game</button>
+        </div>
+      </div>
 
-  <main class="card">
-    <div class="hud">
-      <div class="stat">
-        <span class="stat-label">score</span>
-        <span class="score-value" id="score">0</span>
-      </div>
-      <div class="stat">
-        <span class="stat-label">best</span>
-        <span class="score-value" id="best">0</span>
-      </div>
-      <button class="btn" id="new-game" type="button">new game</button>
+      <main class="card">
+        <div class="board-stage">
+          <div class="board" id="board">
+            <div class="cells" id="cells"></div>
+            <div class="tiles" id="tiles"></div>
+            <div class="overlay hidden" id="overlay">
+              <h2 id="overlay-title">game over</h2>
+              <p id="overlay-text"></p>
+              <button class="btn" id="overlay-btn" type="button">try again</button>
+            </div>
+          </div>
+
+          <aside class="duel-panel" id="duel-panel" data-state="connecting" aria-label="available players for duels">
+            <div class="duel-panel-head">
+              <div class="duel-panel-heading">
+                <h2 class="duel-title" id="duel-title">duels</h2>
+              </div>
+              <p class="lobby-status" id="lobby-status">connecting...</p>
+              <button class="duel-identity hidden" id="lobby-identity" type="button">
+                <span class="identity-label">you are</span>
+                <span class="identity-flag" id="identity-flag" aria-hidden="true"></span>
+                <span class="identity-name" id="identity-name"></span>
+                <svg class="identity-pencil" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19.5 8.5a2.12 2.12 0 0 0-3-3L5 17v3Z"/><path d="m13.5 6.5 4 4"/></svg>
+              </button>
+            </div>
+            <div class="player-list" id="player-list" aria-live="polite"></div>
+            <p class="modal-hint" id="lobby-hint"></p>
+            <p class="note">arrow keys / wasd / swipe to move</p>
+            <button class="modal-close duel-close" id="duel-close" type="button">close</button>
+          </aside>
+        </div>
+
+        <div class="duel-bar">
+          <button class="btn ghost" id="duel-btn" type="button">duels</button>
+        </div>
+      </main>
     </div>
+  </div>
+  <div class="duel-backdrop" id="duel-backdrop" aria-hidden="true"></div>
 
-    <div class="board" id="board">
-      <div class="cells" id="cells"></div>
-      <div class="tiles" id="tiles"></div>
-      <div class="overlay hidden" id="overlay">
-        <h2 id="overlay-title">game over</h2>
-        <p id="overlay-text"></p>
-        <button class="btn" id="overlay-btn" type="button">try again</button>
+  <div class="invite-toast hidden" id="invite-toast">
+    <p class="invite-text"><span id="invite-name"></span> wants to duel</p>
+    <div class="invite-actions">
+      <button class="btn" id="invite-accept" type="button">accept</button>
+      <button class="btn ghost" id="invite-decline" type="button">decline</button>
+    </div>
+  </div>
+
+  <div class="inactivity-warning hidden" id="inactivity-warning" role="alert" aria-live="assertive" aria-atomic="true">
+    <p class="inactivity-warning-title" id="inactivity-warning-title">still there?</p>
+    <p class="inactivity-warning-text" id="inactivity-warning-text"></p>
+  </div>
+
+  <div class="modal hidden" id="rival-inactive-modal" role="dialog" aria-modal="true" aria-labelledby="rival-inactive-title" aria-describedby="rival-inactive-text">
+    <div class="modal-card inactivity-card">
+      <h2 class="modal-title" id="rival-inactive-title">your rival is inactive.</h2>
+      <p class="inactivity-text" id="rival-inactive-text">keep waiting, or take the win?</p>
+      <div class="inactivity-actions">
+        <button class="btn ghost" id="rival-inactive-wait" type="button">keep waiting</button>
+        <button class="btn" id="rival-inactive-win" type="button">take the win</button>
       </div>
     </div>
-  </main>
+  </div>
 
+  <div class="modal hidden" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-card settings-card">
+      <h2 class="modal-title" id="settings-title">settings</h2>
+
+      <div class="settings-group">
+        <span class="settings-label">theme</span>
+        <div class="segmented" role="group" aria-label="theme">
+          <button class="seg-btn" id="theme-dark" type="button" aria-pressed="true">dark</button>
+          <button class="seg-btn" id="theme-light" type="button" aria-pressed="false">light</button>
+        </div>
+      </div>
+
+      <div class="settings-group">
+        <div class="name-flag-row">
+          <div class="flag-field">
+            <span class="settings-label">flag</span>
+            <div class="flag-picker">
+              <button class="flag-trigger" id="flag-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="choose flag">
+                <span class="flag-preview" id="flag-preview" aria-hidden="true"></span>
+                <svg class="flag-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <div class="flag-menu hidden">
+                <input class="flag-search" type="text" placeholder="search country..." autocomplete="off" spellcheck="false" aria-label="search countries" role="combobox" aria-expanded="true" aria-autocomplete="list">
+                <div class="flag-options" role="listbox" aria-label="flags"></div>
+              </div>
+            </div>
+          </div>
+          <div class="name-field">
+            <label class="settings-label" for="name-input">username</label>
+            <input class="settings-input" id="name-input" maxlength="16" autocomplete="off" spellcheck="false" placeholder="player">
+          </div>
+        </div>
+        <p class="name-error settings-name-error" id="settings-name-error"></p>
+        <p class="settings-note flag-note" id="flag-note"></p>
+      </div>
+
+      <button class="btn ghost danger reset-btn" id="reset-data" type="button">reset all data</button>
+      <button class="modal-close" id="settings-close" type="button">close</button>
+    </div>
+  </div>
+
+  <div class="modal hidden" id="name-modal" role="dialog" aria-modal="true" aria-labelledby="name-title">
+    <div class="modal-card name-card">
+      <h2 class="modal-title" id="name-title">pick a name</h2>
+      <p class="name-suggest">how about <button class="name-suggestion" id="name-suggestion" type="button" title="show another">SwiftFox42</button>?</p>
+
+      <div class="settings-group">
+        <div class="name-flag-row">
+          <div class="flag-field">
+            <span class="settings-label">flag</span>
+            <div class="flag-picker">
+              <button class="flag-trigger" id="onboard-flag-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="choose flag">
+                <span class="flag-preview" id="onboard-flag-preview" aria-hidden="true"></span>
+                <svg class="flag-caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <div class="flag-menu hidden">
+                <input class="flag-search" type="text" placeholder="search country..." autocomplete="off" spellcheck="false" aria-label="search countries" role="combobox" aria-expanded="true" aria-autocomplete="list">
+                <div class="flag-options" role="listbox" aria-label="flags"></div>
+              </div>
+            </div>
+          </div>
+          <div class="name-field">
+            <label class="settings-label" for="onboard-name">username</label>
+            <input class="settings-input" id="onboard-name" maxlength="16" autocomplete="off" spellcheck="false" placeholder="your name">
+          </div>
+        </div>
+        <p class="settings-note flag-note" id="onboard-flag-note"></p>
+      </div>
+
+      <p class="name-error" id="name-error"></p>
+      <div class="name-actions">
+        <button class="btn ghost" id="name-another" type="button">another</button>
+        <button class="btn" id="name-save" type="button">start</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="profane-words.js"></script>
+  <script src="profanity.js"></script>
   <script src="script.js"></script>
 </body>
 </html>
