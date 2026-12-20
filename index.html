@@ -68,6 +68,7 @@
           </div>
 
           <aside class="duel-panel" id="duel-panel" data-state="connecting" aria-label="available players for duels">
+            <div id="lobby-view">
             <div class="duel-panel-head">
               <div class="duel-panel-heading">
                 <h2 class="duel-title" id="duel-title">duels</h2>
@@ -83,11 +84,26 @@
             <div class="player-list" id="player-list" aria-live="polite"></div>
             <p class="modal-hint" id="lobby-hint"></p>
             <p class="note">arrow keys / wasd / swipe to move</p>
+            </div>
+            <div class="chat-view hidden" id="chat-view">
+              <div class="duel-panel-head">
+                <div class="duel-panel-heading">
+                  <h2 class="duel-title" id="chat-title">chat</h2>
+                </div>
+                <p class="lobby-status" id="chat-status">dueling</p>
+              </div>
+              <div class="chat-messages" id="chat-messages" aria-live="polite"></div>
+              <form class="chat-form" id="chat-form">
+                <input class="chat-input" id="chat-input" maxlength="300" autocomplete="off" spellcheck="false" placeholder="say something..." aria-label="chat message">
+                <button class="btn chat-send" id="chat-send" type="submit">send</button>
+              </form>
+            </div>
             <button class="modal-close duel-close" id="duel-close" type="button">close</button>
           </aside>
         </div>
 
         <div class="duel-bar">
+          <button class="btn ghost" id="chat-btn" type="button">chat</button>
           <button class="btn ghost" id="duel-btn" type="button">duels</button>
         </div>
       </main>

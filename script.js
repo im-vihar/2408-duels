@@ -29,6 +29,14 @@ const identityFlagEl = document.getElementById('identity-flag');
 const identityNameEl = document.getElementById('identity-name');
 const playerList = document.getElementById('player-list');
 const lobbyHint = document.getElementById('lobby-hint');
+const lobbyView = document.getElementById('lobby-view');
+const chatView = document.getElementById('chat-view');
+const chatTitle = document.getElementById('chat-title');
+const chatStatus = document.getElementById('chat-status');
+const chatMessages = document.getElementById('chat-messages');
+const chatForm = document.getElementById('chat-form');
+const chatInput = document.getElementById('chat-input');
+const chatBtn = document.getElementById('chat-btn');
 const nameInput = document.getElementById('name-input');
 const inviteToast = document.getElementById('invite-toast');
 const inviteNameEl = document.getElementById('invite-name');
@@ -134,6 +142,9 @@ let countdownActive = false;
 let countdownTimer = null;
 let countdownHideTimer = null;
 let rivalScore = 0;
+let rivalName = 'rival';
+let lastChatSentAt = 0;
+let lastChatReceivedAt = 0;
 let inactivityTimer = null;
 let lastLocalActivityAt = 0;
 let lastRivalActivityAt = 0;
@@ -859,6 +870,41 @@ function startGame() {
 
 function send(msg) {
   if (conn && conn.open) conn.send(msg);
+}
+
+function cleanChatText(text) {
+  const clean = String(text || '').trim().slice(0, 300);
+  return clean ? censorProfanity(clean) : '';
+}
+
+function addChatMessage(who, text) {
+  const row = document.createElement('p');
+  row.className = 'chat-message' + (who === 'you' ? ' mine' : '');
+  const name = document.createElement('span');
+  name.className = 'chat-name';
+  name.textContent = who;
+  const body = document.createElement('span');
+  body.className = 'chat-text';
+  body.textContent = text;
+  row.append(name, body);
+  chatMessages.appendChild(row);
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+
+function showChat() {
+  chatTitle.textContent = rivalName;
+  chatStatus.textContent = duelEnded ? 'duel over. chat still open.' : 'dueling';
+  lobbyView.classList.add('hidden');
+  chatView.classList.remove('hidden');
+  duelPanel.setAttribute('aria-label', 'chat with ' + rivalName);
+}
+
+function hideChat() {
+  chatView.classList.add('hidden');
+  lobbyView.classList.remove('hidden');
+  duelPanel.setAttribute('aria-label', 'available players for duels');
+  chatMessages.textContent = '';
+  chatInput.value = '';
 }
 
 function sendState(extra) {
@@ -1674,6 +1720,7 @@ function inviteUser(user) {
 function onInviteAccepted(fromId) {
   if (!sentInvite || sentInvite.id !== fromId) return;
   clearInviteTimer();
+  rivalName = sentInvite.name || 'rival';
   sentInvite = null;
   setLobbyHint('');
   renderPlayers();
@@ -1810,6 +1857,15 @@ function handleData(msg) {
     startDuel(Number(msg.seed) >>> 0, false, delayMs);
     return;
   }
+  if (msg.type === 'chat' && duelActive) {
+    const now = Date.now();
+    if (now - lastChatReceivedAt < 500) return;
+    const text = cleanChatText(msg.text);
+    if (!text) return;
+    lastChatReceivedAt = now;
+    addChatMessage(rivalName, text);
+    return;
+  }
   if (msg.type === 'activity' && duelActive) {
     const now = Date.now();
     const idle = Math.max(0, Number(msg.idle) || 0);
@@ -1848,6 +1904,7 @@ function onConnClose() {
   cancelCountdown();
   duelEnded = true;
   busy = true;
+  chatStatus.textContent = 'rival disconnected.';
   stopInactivityTracking();
   show('duel ended', 'rival disconnected.', 'play solo', () => {
     exitDuel();
@@ -1871,6 +1928,7 @@ function startDuel(seed, host, delayMs) {
   document.body.classList.add('in-duel');
   duelBtn.textContent = 'leave duel';
   duelPanel.classList.remove('attention');
+  showChat();
   if (isDuelDrawerMode()) closeDuelPanel();
   renderPlayers();
   rng = mulberry32(seed);
@@ -1883,6 +1941,7 @@ function beginCountdown(delayMs) {
   cancelCountdown();
   countdownActive = true;
   busy = true;
+  chatStatus.textContent = 'starting...';
   countdownEl.classList.remove('hidden', 'leaving');
   const endsAt = performance.now() + delayMs;
   let shown = '';
@@ -1918,6 +1977,7 @@ function finishCountdown() {
   }, GO_HOLD_MS);
   if (!duelActive || duelEnded) return;
   busy = false;
+  chatStatus.textContent = 'dueling';
   startInactivityTracking();
   sendState();
 }
@@ -1932,11 +1992,11 @@ function cancelCountdown() {
   countdownEl.classList.remove('leaving');
 }
 
-
 function endDuel(result, text) {
   if (duelEnded) return;
   cancelCountdown();
   duelEnded = true;
+  chatStatus.textContent = 'duel over. chat still open.';
   busy = true;
   stopInactivityTracking();
   show(
@@ -1972,6 +2032,7 @@ function exitDuel() {
   bestStat.classList.remove('hidden');
   newGameBtn.classList.remove('hidden');
   document.body.classList.remove('in-duel');
+  hideChat();
   duelBtn.textContent = 'duels';
   if (isDuelDrawerMode()) closeDuelPanel();
   renderPlayers();
@@ -2087,6 +2148,25 @@ document.addEventListener('keydown', (e) => {
 newGameBtn.addEventListener('click', () => {
   if (duelActive) leaveDuel();
   else startGame();
+});
+
+chatForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (!duelActive || !conn || !conn.open) return;
+  const now = Date.now();
+  if (now - lastChatSentAt < 500) return;
+  const text = cleanChatText(chatInput.value);
+  if (!text) return;
+  lastChatSentAt = now;
+  send({ type: 'chat', text });
+  addChatMessage('you', text);
+  chatInput.value = '';
+});
+
+chatBtn.addEventListener('click', () => {
+  if (!duelActive) return;
+  if (duelPanel.classList.contains('open')) closeDuelPanel();
+  else openDuelPanel();
 });
 
 duelBtn.addEventListener('click', () => {
@@ -2226,6 +2306,7 @@ inviteAcceptBtn.addEventListener('click', () => {
     return;
   }
   duelStarting = true;
+  rivalName = inv.name || 'rival';
   expectedDuelPeer = inv.from;
   lobbySend({ type: 'accept', to: inv.from });
   closeDuelPanel();
