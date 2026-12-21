@@ -39,7 +39,15 @@ const lobbyStatus = document.getElementById('lobby-status');
 const lobbyIdentityBtn = document.getElementById('lobby-identity');
 const identityFlagEl = document.getElementById('identity-flag');
 const identityNameEl = document.getElementById('identity-name');
-const playerList = document.getElementById('player-list');
+const identityBestEl = document.getElementById('identity-best');
+const playerList = document.getElementById('panel-online');
+const botList = document.getElementById('panel-bots');
+const tabUnderline = document.getElementById('tab-underline');
+const lobbyTabs = ['online', 'bots', 'history', 'stats', 'settings'].map((name) => ({
+  name,
+  btn: document.getElementById('tab-' + name),
+  panel: document.getElementById('panel-' + name)
+}));
 const lobbyHint = document.getElementById('lobby-hint');
 const lobbyView = document.getElementById('lobby-view');
 const chatView = document.getElementById('chat-view');
@@ -48,7 +56,18 @@ const chatStatus = document.getElementById('chat-status');
 const chatMessages = document.getElementById('chat-messages');
 const chatForm = document.getElementById('chat-form');
 const chatInput = document.getElementById('chat-input');
+const emoteBtn = document.getElementById('emote-btn');
+const emotePicker = document.getElementById('emote-picker');
 const chatBtn = document.getElementById('chat-btn');
+const drawBtn = document.getElementById('draw-btn');
+const resignBtn = document.getElementById('resign-btn');
+const drawToast = document.getElementById('draw-toast');
+const drawToastName = document.getElementById('draw-toast-name');
+const drawAcceptBtn = document.getElementById('draw-accept');
+const drawDeclineBtn = document.getElementById('draw-decline');
+const historyList = document.getElementById('history-list');
+const historyClearBtn = document.getElementById('history-clear');
+const statsList = document.getElementById('stats-list');
 const nameInput = document.getElementById('name-input');
 const inviteToast = document.getElementById('invite-toast');
 const inviteNameEl = document.getElementById('invite-name');
@@ -60,12 +79,8 @@ const inactivityWarningTextEl = document.getElementById('inactivity-warning-text
 const rivalInactiveModal = document.getElementById('rival-inactive-modal');
 const rivalInactiveWaitBtn = document.getElementById('rival-inactive-wait');
 const rivalInactiveWinBtn = document.getElementById('rival-inactive-win');
-const settingsBtn = document.getElementById('settings-btn');
-const settingsModal = document.getElementById('settings-modal');
-const settingsClose = document.getElementById('settings-close');
 const resetBtn = document.getElementById('reset-data');
-const themeDarkBtn = document.getElementById('theme-dark');
-const themeLightBtn = document.getElementById('theme-light');
+const themeSwitch = document.getElementById('theme-switch');
 const flagPickers = Array.from(document.querySelectorAll('.flag-picker')).map((root, index) => ({
   root,
   id: 'flag-picker-' + index,
@@ -85,7 +100,8 @@ const nameAnotherBtn = document.getElementById('name-another');
 const nameSaveBtn = document.getElementById('name-save');
 const nameErrorEl = document.getElementById('name-error');
 const settingsNameErrorEl = document.getElementById('settings-name-error');
-const { contains: containsProfanity, censor: censorProfanity } = window.ProfanityFilter;
+const { contains: containsProfanity, censor: censorProfanity } =
+  window.ProfanityFilter || { contains: () => false, censor: (t) => t };
 
 const LOBBY_ID = 'duel-2408-lobby';
 const INACTIVITY_WARNING_MS = 25000;
@@ -98,6 +114,11 @@ const COUNTDOWN_MS = 3200;
 const GO_HOLD_MS = 550;
 const REMATCH_COUNTDOWN_MS = 3000;
 const REMATCH_REQUEST_MS = 30000;
+const DRAW_COOLDOWN_MS = 30000;
+const DRAW_OFFER_MS = 30000;
+const HISTORY_KEY = '2048-history';
+const HISTORY_MAX = 20;
+const STATS_KEY = '2048-stats';
 
 const DIRS = {
   up: [-1, 0],
@@ -116,7 +137,8 @@ const KEYS = {
 let grid;
 let tiles;
 let score;
-let best = +localStorage.getItem('2048-best') || 0;
+let best = 0;
+try { best = +localStorage.getItem('2048-best') || 0; } catch (e) {}
 let busy = false;
 let won = false;
 let rng = Math.random;
@@ -141,11 +163,15 @@ let lobbyUsers = new Map();
 let roster = [];
 let playerRows = new Map();
 let playerEmptyEl = null;
+let playerSkeletonEl = document.getElementById('player-skeleton');
 let identityCountry;
 let lobbyPingTimer = null;
 let rejoinTimer = null;
 let lobbyNameTimer = null;
 let presenceStarted = false;
+let lobbyClaimPending = false;
+let wantLobbyConnect = false;
+let rejoinAttempts = 0;
 
 let conn = null;
 let isHost = false;
@@ -199,6 +225,29 @@ let notificationSeq = 0;
 let inviteNotificationSeq = 0;
 let rematchNotificationSeq = 0;
 let rematchNotificationKey = '';
+let lobbyTab = 'online';
+let botActive = false;
+let currentBot = null;
+let botBoard = null;
+let botScore = 0;
+let botRng = Math.random;
+let botTimer = null;
+let botChatTimer = null;
+let botRematchTimer = null;
+let botLastTrashAt = 0;
+let botTrashState = '';
+let botBigTileSaid = 0;
+let botLastLine = '';
+let botDrawTimer = null;
+let resignArmedUntil = 0;
+let resignArmTimer = null;
+let drawOfferPending = false;
+let drawOfferIncoming = false;
+let drawCooldownUntil = 0;
+let drawCooldownTimer = null;
+let drawToastTimer = null;
+let lastDrawOfferAt = 0;
+let drawNotificationSeq = 0;
 
 const modalTimers = new WeakMap();
 const MODAL_LEAVE_MS = 200;
@@ -232,6 +281,11 @@ function cleanBest(value) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return null;
   return Math.min(10000000, Math.floor(n));
+}
+
+function cleanScore(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.min(10000000, Math.max(0, Math.floor(n))) : null;
 }
 
 function bestSuffix(value) {
@@ -360,10 +414,8 @@ function applyTheme(theme, persist) {
   if (persist) {
     try { localStorage.setItem('2048-theme', currentTheme); } catch (e) {}
   }
-  themeDarkBtn.classList.toggle('active', currentTheme === 'dark');
-  themeLightBtn.classList.toggle('active', currentTheme === 'light');
-  themeDarkBtn.setAttribute('aria-pressed', String(currentTheme === 'dark'));
-  themeLightBtn.setAttribute('aria-pressed', String(currentTheme === 'light'));
+  themeSwitch.classList.toggle('on', currentTheme === 'dark');
+  themeSwitch.setAttribute('aria-checked', String(currentTheme === 'dark'));
 }
 
 function flagUrl(code) {
@@ -450,6 +502,7 @@ function renderFlagOptions(picker) {
 
   picker.activeIndex = Math.min(Math.max(picker.activeIndex, 0), entries.length - 1);
 
+  const frag = document.createDocumentFragment();
   entries.forEach((entry, index) => {
     const selected = entry.code ? manualCountry === entry.code : !manualCountry;
     const button = document.createElement('button');
@@ -486,8 +539,9 @@ function renderFlagOptions(picker) {
       chooseFlag(code);
     });
     button.addEventListener('mouseenter', () => setActiveFlagOption(picker, index, false));
-    picker.options.appendChild(button);
+    frag.appendChild(button);
   });
+  picker.options.appendChild(frag);
 
   setActiveFlagOption(picker, picker.activeIndex, false);
 }
@@ -550,17 +604,15 @@ function updateFlagUI() {
   }
 
   let note = '';
-  if (manualCountry) note = 'You can always change this in the settings menu';
+  if (manualCountry) note = 'you can always change this in the settings tab.';
   for (const el of flagNotes) el.textContent = note;
   renderIdentity();
 }
 
 function renderIdentity() {
   const name = myName || 'player';
-  identityNameEl.textContent = name + bestSuffix(best);
-  const ownTitle = bestTitle(best);
-  if (ownTitle) lobbyIdentityBtn.title = ownTitle;
-  else lobbyIdentityBtn.removeAttribute('title');
+  identityNameEl.textContent = name;
+  identityBestEl.textContent = bestSuffix(best).trim();
   if (identityCountry !== myCountry) {
     identityCountry = myCountry;
     identityFlagEl.textContent = '';
@@ -568,7 +620,10 @@ function renderIdentity() {
     if (myCountry) identityFlagEl.appendChild(makeFlagImg(myCountry));
   }
   const place = myCountry ? countryName(myCountry) + ' ' : '';
-  lobbyIdentityBtn.setAttribute('aria-label', 'you are ' + place + name + ', edit username');
+  lobbyIdentityBtn.setAttribute('aria-label', 'you are ' + place + name + bestSuffix(best) + ', edit username');
+  const title = bestTitle(best);
+  if (title) lobbyIdentityBtn.title = title;
+  else lobbyIdentityBtn.removeAttribute('title');
 }
 
 function focusNameAtEnd(input) {
@@ -589,31 +644,24 @@ function fetchJson(url, ms) {
 }
 
 async function detectCountry() {
+  // cached country is good for a week, skip the ip lookup entirely
+  const cachedAt = +readStored('2048-flag-auto-at') || 0;
+  if (autoCountry && Date.now() - cachedAt < 7 * 24 * 3600 * 1000) { updateFlagUI(); return; }
   const sources = [
-    () => fetchJson('https://ipwho.is/', 6000).then((d) => cleanCountry(d && d.country_code)),
-    () => fetchJson('https://get.geojs.io/v1/ip/country.json', 6000).then((d) => cleanCountry(d && d.country_code))
+    fetchJson('https://ipwho.is/', 2500).then((d) => cleanCountry(d && d.country_code)),
+    fetchJson('https://get.geojs.io/v1/ip/country.json', 2500).then((d) => cleanCountry(d && d.country_code))
   ];
-
-  for (const source of sources) {
+  try {
+    const code = await Promise.any(sources.map((q) => q.then((c) => { if (!c) throw new Error('no code'); return c; })));
+    autoCountry = code;
     try {
-      const code = await source();
-      if (!code) continue;
-      autoCountry = code;
-      try { localStorage.setItem('2048-flag-auto', autoCountry); } catch (e) {}
-      if (!manualCountry && myCountry !== autoCountry) {
-        myCountry = autoCountry;
-        updateFlagUI();
-        pushProfile();
-      } else {
-        updateFlagUI();
-      }
-      return;
+      localStorage.setItem('2048-flag-auto', autoCountry);
+      localStorage.setItem('2048-flag-auto-at', String(Date.now()));
     } catch (e) {}
-  }
-
-  updateFlagUI();
+    if (!manualCountry && myCountry !== autoCountry) { myCountry = autoCountry; updateFlagUI(); pushProfile(); }
+    else updateFlagUI();
+  } catch (e) { updateFlagUI(); }
 }
-
 function chooseFlag(value) {
   manualCountry = cleanCountry(value);
   try {
@@ -692,12 +740,10 @@ function promptTakenName() {
 function checkNameTaken() {
   if (!lobbyOnline || !myId || !nameTakenByEarlierPlayer(myName)) return;
   if (nameModal.classList.contains('hidden') === false) return;
-  if (!settingsModal.classList.contains('hidden')) {
-    if (isModalOpen(settingsModal)) {
-      settingsNameErrorEl.textContent = NAME_TAKEN_ON_LOAD;
-      nameInput.value = myName;
-      focusNameAtEnd(nameInput);
-    }
+  if (lobbyTab === 'settings' && !lobbyView.classList.contains('hidden')) {
+    settingsNameErrorEl.textContent = NAME_TAKEN_ON_LOAD;
+    nameInput.value = myName;
+    focusNameAtEnd(nameInput);
     return;
   }
   promptTakenName();
@@ -827,6 +873,7 @@ function updateBestScore() {
   bestEl.textContent = best;
   try { localStorage.setItem('2048-best', best); } catch (e) {}
   renderIdentity();
+  if (lobbyTab === 'stats') renderStats();
   clearTimeout(bestPushTimer);
   bestPushTimer = setTimeout(() => {
     pushProfile();
@@ -960,7 +1007,8 @@ function addChatMessage(who, text, record = true) {
     if (chatHistory.length > 200) chatHistory.shift();
   }
   const row = document.createElement('p');
-  row.className = 'chat-message' + (who === 'you' ? ' mine' : '');
+  const emoteOnly = /^(?:\p{Extended_Pictographic}️?){1,3}$/u.test(String(text).trim());
+  row.className = 'chat-message' + (who === 'you' ? ' mine' : '') + (who === 'system' ? ' system' : '') + (emoteOnly && who !== 'system' ? ' emote-only' : '');
   const name = document.createElement('span');
   name.className = 'chat-name';
   name.textContent = who;
@@ -969,6 +1017,7 @@ function addChatMessage(who, text, record = true) {
   body.textContent = text;
   row.append(name, body);
   chatMessages.appendChild(row);
+  while (chatMessages.children.length > 200) chatMessages.firstChild.remove();
   chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
@@ -988,6 +1037,7 @@ function showChat() {
 }
 
 function hideChat() {
+  closeEmotePicker();
   chatView.classList.add('hidden');
   lobbyView.classList.remove('hidden');
   duelPanel.setAttribute('aria-label', 'available players for duels');
@@ -1140,11 +1190,16 @@ function tickInactivity() {
 
 function setLobbyStatus(text) {
   const state = text === 'online' ? 'online' : text.startsWith('could not') ? 'error' : 'connecting';
+  // one quiet label for every in-between stage (finding/joining/connecting
+  // to server) so rejoins do not cycle text at the top of the panel
+  if (state === 'connecting') text = 'connecting...';
+  const prevState = duelPanel.dataset.state;
   duelPanel.dataset.state = state;
   const online = state === 'online';
-  const wasOnline = !lobbyIdentityBtn.classList.contains('hidden');
-  lobbyIdentityBtn.classList.toggle('hidden', !online);
-  lobbyStatus.classList.toggle('hidden', online);
+  playerList.setAttribute('aria-busy', String(state === 'connecting'));
+  if (prevState !== state) syncPlayerEmpty(lobbyPlayers().length === 0);
+  const wasOnline = prevState === 'online';
+  lobbyStatus.classList.toggle('hidden', online || state === 'connecting');
   if (online) {
     renderIdentity();
     if (wasOnline && lobbyStatus.textContent === 'online') return;
@@ -1154,7 +1209,6 @@ function setLobbyStatus(text) {
   }
   if (!wasOnline && lobbyStatus.textContent === text) return;
   lobbyStatus.textContent = text;
-  flash(lobbyStatus, 'bump');
 }
 
 function setLobbyHint(text) {
@@ -1196,7 +1250,12 @@ function getPlayerEmptyText() {
 }
 
 function syncPlayerEmpty(show) {
-  if (show) {
+  const skeleton = show && duelPanel.dataset.state === 'connecting';
+  if (playerSkeletonEl) {
+    if (skeleton && !playerSkeletonEl.isConnected) playerList.appendChild(playerSkeletonEl);
+    playerSkeletonEl.classList.toggle('hidden', !skeleton);
+  }
+  if (show && !skeleton) {
     if (!playerEmptyEl) {
       playerEmptyEl = document.createElement('p');
       playerEmptyEl.className = 'player-empty';
@@ -1622,17 +1681,17 @@ function onLobbyLost() {
 
 function scheduleRejoin() {
   clearTimeout(rejoinTimer);
+  const delay = Math.min(3000, 200 * Math.pow(2, rejoinAttempts++)) + Math.random() * 300;
   rejoinTimer = setTimeout(() => {
-    if (lobbyConn || isLobbyHost) return;
+    if (lobbyConn || isLobbyHost || lobbyClaimPending) return;
     ensureLobby();
-  }, 700 + Math.random() * 900);
+  }, delay);
 }
 
 function connectToLobbyHost() {
-  if (!myPeer || !myPeer.open || !myId || isLobbyHost) {
-    scheduleRejoin();
-    return;
-  }
+  if (lobbyConn || isLobbyHost) return;
+  if (!myPeer || !myPeer.open || !myId) { wantLobbyConnect = true; return; }
+  wantLobbyConnect = false;
   setLobbyStatus('connecting...');
   let c;
   try {
@@ -1645,13 +1704,14 @@ function connectToLobbyHost() {
 
   const openTimer = setTimeout(() => {
     if (lobbyConn === c && !lobbyOnline) onLobbyLost();
-  }, 6000);
+  }, 3500);
 
   c.on('open', () => {
     if (lobbyConn !== c) return;
     clearTimeout(openTimer);
     lobbyOnline = true;
-    setLobbyStatus('online');
+    rejoinAttempts = 0;
+    setLobbyStatus('connecting...');
     c.send({ type: 'hello', id: myId, name: myName, country: myCountry, best: cleanBest(best) });
     clearInterval(lobbyPingTimer);
     lobbyPingTimer = setInterval(() => {
@@ -1670,21 +1730,36 @@ function connectToLobbyHost() {
   });
 }
 
+function activateLobbyHost() {
+  if (!isLobbyHost || !myId) return;
+  lobbyOnline = true;
+  if (!lobbyUsers.has(myId)) {
+    lobbyUsers.set(myId, { name: myName, country: myCountry, best: cleanBest(best), conn: null, lastSeen: Date.now() });
+  }
+  setLobbyStatus('online');
+  broadcastRoster();
+}
+
 function ensureLobby() {
-  if (!myPeer || !myId || isLobbyHost || lobbyConn) return;
+  if (!myPeer || isLobbyHost || lobbyConn || lobbyClaimPending) return;
   clearTimeout(rejoinTimer);
+  lobbyClaimPending = true;
   setLobbyStatus('connecting...');
 
   let p;
   try {
-    p = new Peer(LOBBY_ID, { debug: 1 });
+    p = new Peer(LOBBY_ID, { debug: 0 });
   } catch (e) {
+    lobbyClaimPending = false;
     connectToLobbyHost();
     return;
   }
 
   let settled = false;
+  const claimTimer = setTimeout(() => fail({ type: 'claim-timeout' }), 4000);
   const fail = (err) => {
+    clearTimeout(claimTimer);
+    lobbyClaimPending = false;
     if (settled) {
       if (lobbyPeer === p) {
         lobbyPeer = null;
@@ -1707,24 +1782,19 @@ function ensureLobby() {
   };
 
   p.on('open', () => {
-    if (settled || !myPeer || !myId) return;
+    if (settled || !myPeer) return;
     settled = true;
+    clearTimeout(claimTimer);
+    lobbyClaimPending = false;
     lobbyPeer = p;
     isLobbyHost = true;
-    lobbyOnline = true;
-    lobbyUsers = new Map([[myId, {
-      name: myName,
-      country: myCountry,
-      best: cleanBest(best),
-      conn: null,
-      lastSeen: Date.now()
-    }]]);
-    setLobbyStatus('online');
-    broadcastRoster();
+    rejoinAttempts = 0;
+    if (myId) activateLobbyHost();
+    // else my own peer is still registering, activateLobbyHost runs on its open
   });
 
   p.on('connection', (c) => {
-    if (lobbyPeer !== p || !isLobbyHost) {
+    if (lobbyPeer !== p) {
       try { c.close(); } catch (e) {}
       return;
     }
@@ -1747,13 +1817,31 @@ function initPresence() {
     setLobbyStatus('could not load peerjs');
     return;
   }
-  const p = new Peer({ debug: 1 });
+  setLobbyStatus('connecting...');
+  let p;
+  try {
+    p = new Peer({ debug: 0 });
+  } catch (e) {
+    setLobbyStatus('could not load peerjs');
+    return;
+  }
   myPeer = p;
+  // claim/check the lobby in parallel with our own registration instead of
+  // waiting for it, saves a full peerjs round trip on load
+  ensureLobby();
 
   p.on('open', (id) => {
     if (myPeer !== p) return;
     myId = id;
-    ensureLobby();
+    if (isLobbyHost) activateLobbyHost();
+    else if (wantLobbyConnect) connectToLobbyHost();
+    else ensureLobby();
+  });
+
+  p.on('disconnected', () => {
+    if (myPeer === p && !p.destroyed) {
+      try { p.reconnect(); } catch (e) {}
+    }
   });
 
   p.on('connection', (c) => {
@@ -1892,7 +1980,7 @@ function onLobbyMessage(msg) {
     if (pendingInvite && !roster.some((u) => u.id === pendingInvite.from)) {
       clearPendingInvite();
     }
-    if (rivalId && conn && !duelActive && roster.some((u) => u.id === myId) &&
+    if (!botActive && rivalId && conn && !duelActive && roster.some((u) => u.id === myId) &&
         !roster.some((u) => u.id === rivalId)) {
       onRivalGone();
     }
@@ -1903,6 +1991,7 @@ function onLobbyMessage(msg) {
         renderChatTitle();
       }
     }
+    if (!isLobbyHost) setLobbyStatus('online');
     renderPlayers();
     checkNameTaken();
     return;
@@ -2019,6 +2108,691 @@ function startDirectDuel(targetId) {
 }
 
 
+// Recent duels, kept locally for the history tab.
+function loadHistory() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((h) => h && typeof h.opp === 'string' &&
+      ['win', 'lose', 'draw'].includes(h.result)).slice(0, HISTORY_MAX)
+      .map((h) => ({ opp: h.opp, result: h.result, myScore: h.myScore,
+        rivalScore: h.rivalScore, at: h.at, bot: h.bot }));
+  } catch (e) { return []; }
+}
+
+// Record + streak, kept locally.
+function seedStats() {
+  const seeded = { wins: 0, losses: 0, draws: 0, games: 0, streak: 0 };
+  for (const h of [...loadHistory()].reverse()) {
+    seeded.games++;
+    if (h.result === 'win') { seeded.wins++; seeded.streak = seeded.streak > 0 ? seeded.streak + 1 : 1; }
+    else if (h.result === 'lose') { seeded.losses++; seeded.streak = seeded.streak < 0 ? seeded.streak - 1 : -1; }
+    else { seeded.draws++; seeded.streak = 0; }
+  }
+  return seeded;
+}
+
+function loadStats() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STATS_KEY) || 'null');
+    if (raw && typeof raw === 'object') {
+      const cleaned = {
+        wins: Math.max(0, raw.wins | 0),
+        losses: Math.max(0, raw.losses | 0),
+        draws: Math.max(0, raw.draws | 0),
+        games: Math.max(0, raw.games | 0),
+        streak: raw.streak | 0
+      };
+      // rewrite with only the current fields
+      try { localStorage.setItem(STATS_KEY, JSON.stringify(cleaned)); } catch (e) {}
+      return cleaned;
+    }
+  } catch (e) {}
+  const seeded = seedStats();
+  try { localStorage.setItem(STATS_KEY, JSON.stringify(seeded)); } catch (e) {}
+  return seeded;
+}
+
+let stats = loadStats();
+
+
+function recordStats(result) {
+  stats.games++;
+  if (result === 'win') { stats.wins++; stats.streak = stats.streak > 0 ? stats.streak + 1 : 1; }
+  else if (result === 'lose') { stats.losses++; stats.streak = stats.streak < 0 ? stats.streak - 1 : -1; }
+  else { stats.draws++; stats.streak = 0; }
+  try { localStorage.setItem(STATS_KEY, JSON.stringify(stats)); } catch (e) {}
+  renderStats();
+}
+
+function renderStats() {
+  if (!statsList || !stats) return;
+  const winRate = stats.games ? Math.round((stats.wins / stats.games) * 100) + '%' : '-';
+  const streak = stats.streak > 0 ? stats.streak + (stats.streak === 1 ? ' win' : ' wins')
+    : stats.streak < 0 ? Math.abs(stats.streak) + (stats.streak === -1 ? ' loss' : ' losses') : '-';
+  const rows = [
+    ['record', stats.wins + (stats.wins === 1 ? ' win' : ' wins') + ', ' + stats.losses + (stats.losses === 1 ? ' loss' : ' losses') + ', ' + stats.draws + (stats.draws === 1 ? ' draw' : ' draws')],
+    ['win rate', winRate],
+    ['best score', best || '-'],
+    ['streak', streak],
+    ['games played', stats.games]
+  ];
+  statsList.textContent = '';
+  for (const [label, value] of rows) {
+    const row = document.createElement('div');
+    row.className = 'stats-row';
+    const name = document.createElement('span');
+    name.className = 'stats-label';
+    name.textContent = label;
+    const val = document.createElement('span');
+    val.className = 'stats-value';
+    val.textContent = String(value);
+    row.append(name, val);
+    statsList.appendChild(row);
+  }
+}
+
+function recordHistory(result) {
+  recordStats(result);
+  const entry = {
+    opp: rivalName,
+    result,
+    myScore: score,
+    rivalScore,
+    at: Date.now(),
+    bot: Boolean(botActive)
+  };
+  const history = [entry, ...loadHistory()].slice(0, HISTORY_MAX);
+  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history)); } catch (e) {}
+  renderHistory();
+}
+
+function renderHistory() {
+  const history = loadHistory();
+  historyList.textContent = '';
+  historyClearBtn.classList.toggle('hidden', !history.length);
+  if (!history.length) {
+    const empty = document.createElement('p');
+    empty.className = 'history-empty';
+    empty.textContent = 'no duels yet.';
+    historyList.appendChild(empty);
+    return;
+  }
+  for (const h of history) {
+    const row = document.createElement('div');
+    row.className = 'history-row';
+    const result = document.createElement('span');
+    result.className = 'history-result ' + h.result;
+    result.textContent = h.result === 'win' ? 'w' : h.result === 'lose' ? 'l' : 'd';
+    result.title = h.result;
+    const main = document.createElement('span');
+    main.className = 'history-main';
+    main.textContent = 'vs ' + h.opp + (h.bot ? ' (bot)' : '');
+    const meta = document.createElement('span');
+    meta.className = 'history-meta';
+    const when = new Date(h.at);
+    const date = isNaN(when) ? '' : ' · ' + when.getDate() + '/' + (when.getMonth() + 1);
+    meta.textContent = (h.myScore || 0) + '-' + (h.rivalScore || 0) + date;
+    row.append(result, main, meta);
+    historyList.appendChild(row);
+  }
+}
+
+historyClearBtn.addEventListener('click', () => {
+  try { localStorage.removeItem(HISTORY_KEY); } catch (e) {}
+  renderHistory();
+});
+renderHistory();
+renderStats();
+renderIdentity();
+
+// Resign + draw offer buttons under the board, duel only.
+function renderDuelActions() {
+  const show = duelActive && !duelEnded;
+  drawBtn.classList.toggle('hidden', !show);
+  resignBtn.classList.toggle('hidden', !show);
+  if (!show) return;
+  const cooling = Date.now() < drawCooldownUntil;
+  drawBtn.disabled = countdownActive || drawOfferPending || drawOfferIncoming || cooling;
+  drawBtn.textContent = drawOfferPending ? 'draw offered'
+    : cooling ? 'draw (' + Math.ceil((drawCooldownUntil - Date.now()) / 1000) + 's)'
+    : 'offer draw';
+  resignBtn.disabled = countdownActive;
+  resignBtn.textContent = Date.now() < resignArmedUntil ? 'tap again to resign' : 'resign';
+}
+
+function disarmResign() {
+  resignArmedUntil = 0;
+  clearTimeout(resignArmTimer);
+  resignArmTimer = null;
+}
+
+function resignDuel() {
+  if (!duelActive || duelEnded || countdownActive) return;
+  if (Date.now() >= resignArmedUntil) {
+    resignArmedUntil = Date.now() + 3000;
+    clearTimeout(resignArmTimer);
+    resignArmTimer = setTimeout(() => { disarmResign(); renderDuelActions(); }, 3000);
+    renderDuelActions();
+    return;
+  }
+  disarmResign();
+  send({ type: 'resign', score });
+  addChatMessage('system', 'you resigned.');
+  endDuel('lose', 'you resigned. ' + rivalName + ' wins.');
+}
+
+function clearDrawState() {
+  drawOfferPending = false;
+  drawOfferIncoming = false;
+  clearTimeout(drawToastTimer);
+  drawToastTimer = null;
+  drawToast.classList.add('hidden');
+}
+
+function startDrawCooldown() {
+  drawCooldownUntil = Date.now() + DRAW_COOLDOWN_MS;
+  clearTimeout(drawCooldownTimer);
+  const tick = () => {
+    renderDuelActions();
+    if (Date.now() < drawCooldownUntil) drawCooldownTimer = setTimeout(tick, 1000);
+    else drawCooldownTimer = null;
+  };
+  tick();
+}
+
+function offerDraw() {
+  if (!duelActive || duelEnded || countdownActive) return;
+  if (drawOfferPending || drawOfferIncoming || Date.now() < drawCooldownUntil) return;
+  drawOfferPending = true;
+  send({ type: 'draw-offer', score });
+  addChatMessage('system', 'you offered a draw.');
+  renderDuelActions();
+}
+
+function onDrawOffer(msg) {
+  if (!duelActive || duelEnded || countdownActive) return;
+  if (cleanScore(msg.score) !== null) {
+    rivalScore = cleanScore(msg.score);
+    rivalScoreEl.textContent = rivalScore;
+  }
+  // Both offered at once: that is a yes.
+  if (drawOfferPending) {
+    drawOfferPending = false;
+    send({ type: 'draw-accept', score });
+    addChatMessage('system', 'draw agreed.');
+    endDuel('draw', 'draw agreed, ' + score + ' to ' + rivalScore + '.');
+    return;
+  }
+  const now = Date.now();
+  if (drawOfferIncoming || now - lastDrawOfferAt < 15000) {
+    send({ type: 'draw-decline' });
+    return;
+  }
+  lastDrawOfferAt = now;
+  drawOfferIncoming = true;
+  drawToastName.textContent = rivalName;
+  drawToast.classList.remove('hidden');
+  drawNotificationSeq = ++notificationSeq;
+  clearTimeout(drawToastTimer);
+  drawToastTimer = setTimeout(() => declineDraw(true), DRAW_OFFER_MS);
+  renderDuelActions();
+}
+
+function acceptDraw() {
+  if (!drawOfferIncoming || !duelActive || duelEnded) return;
+  clearDrawState();
+  send({ type: 'draw-accept', score });
+  addChatMessage('system', 'draw agreed.');
+  endDuel('draw', 'draw agreed, ' + score + ' to ' + rivalScore + '.');
+}
+
+function declineDraw(expired) {
+  if (!drawOfferIncoming) return;
+  clearDrawState();
+  send({ type: 'draw-decline' });
+  addChatMessage('system', expired ? 'draw offer expired.' : 'you declined the draw.');
+  renderDuelActions();
+}
+
+resignBtn.addEventListener('click', resignDuel);
+drawBtn.addEventListener('click', offerDraw);
+drawAcceptBtn.addEventListener('click', acceptDraw);
+drawDeclineBtn.addEventListener('click', () => declineDraw(false));
+
+
+// Bots: a fake local connection, so countdown, points, chat and
+// rematch all run through the same paths as a human rival.
+const BOTS = [
+  {
+    id: 'bot-milo', name: 'milo', country: 'nz', level: 'easy', best: 2840,
+    desc: 'slow. forgets merges exist sometimes.',
+    delay: [900, 1700], mistake: 0.45,
+    lines: {
+      start: ['hi. pls go easy on me', 'ok lets gooo', 'i practiced once. once.'],
+      rematch: ['again?? ok fine', 'run it back i guess'],
+      ahead: ['wait im winning??', 'look at me go'],
+      behind: ['uh oh', 'this is fine. everything is fine', 'how are you so fast'],
+      big: ['big tile big tile', 'ooo shiny'],
+      win: ['i won?? gg', 'no way. gg'],
+      lose: ['gg, i tried my best', 'rematch? i might get lucky'],
+      draw: ['a draw. we are both mid'],
+      drawYes: ['ok draw. im tired anyway', 'fine, draw'],
+      drawNo: ['no way, im doing ok??', 'nah. lets finish'],
+      rematchYes: ['ok ok one more', 'fineee'],
+      rematchAsk: ['one more? pls'],
+      reply: ['lol', 'true', 'focus milo focus', 'gg in advance']
+    }
+  },
+  {
+    id: 'bot-sana', name: 'sana', country: 'jp', level: 'normal', best: 12480,
+    desc: 'quiet, counts points, hates losing.',
+    delay: [450, 850], mistake: 0.12,
+    lines: {
+      start: ['gl hf. youll need it', 'lets see what youve got', 'no pressure'],
+      rematch: ['again. i adjusted', 'run it back'],
+      ahead: ['keeping pace?', 'corner is mine btw'],
+      behind: ['ok youre actually good', 'noted. speeding up'],
+      big: ['512. your move', 'getting serious now'],
+      win: ['gg. points dont lie', 'close one. gg'],
+      lose: ['gg. i want that back', 'well played, annoyingly'],
+      draw: ['tied. disgusting. again'],
+      drawYes: ['fine. draw. this once', 'ok. neither of us earned it'],
+      drawNo: ['no. im ahead for a reason', 'declined. keep merging'],
+      rematchYes: ['obviously', 'yes. now'],
+      rematchAsk: ['rematch?'],
+      reply: ['less typing more merging', 'mhmm', 'we will see', 'bold words']
+    }
+  },
+  {
+    id: 'bot-vex', name: 'vex', country: 'de', level: 'hard', best: 38920,
+    desc: 'fast and rude. corner only.',
+    delay: [170, 340], mistake: 0.02,
+    lines: {
+      start: ['this will be quick', 'try to keep up', 'i already see the board'],
+      rematch: ['again? brave', 'fine. faster this time'],
+      ahead: ['as expected', 'you are behind. obviously', 'tick tock'],
+      behind: ['...interesting', 'enjoy it while it lasts'],
+      big: ['there it is', '1024 soon. watch'],
+      win: ['gg ez. next', 'as predicted'],
+      lose: ['impossible. run it back', 'gg. that wont happen twice'],
+      draw: ['a draw against me is a win for you'],
+      drawYes: ['fine. take your draw', '...accepted. barely'],
+      drawNo: ['lol no', 'absolutely not. suffer'],
+      rematchYes: ['yes. immediately', 'obviously yes'],
+      rematchAsk: ['rematch. now'],
+      reply: ['typing wont save you', 'cute', 'focus', 'lol. anyway']
+    }
+  }
+];
+
+
+function moveTabUnderline() {
+  const current = lobbyTabs.find((t) => t.name === lobbyTab);
+  if (!current || !current.btn.offsetWidth) return; // panel hidden, observer retries when shown
+  tabUnderline.style.width = current.btn.offsetWidth + 'px';
+  tabUnderline.style.transform = 'translateX(' + current.btn.offsetLeft + 'px)';
+}
+
+function setLobbyTab(tab) {
+  const next = lobbyTabs.find((t) => t.name === tab);
+  if (!next) return false;
+  if (tab === lobbyTab) { moveTabUnderline(); return true; }
+  // Leaving settings with a bad username stays put, like closing the old modal did.
+  if (lobbyTab === 'settings' && !validateSettingsName(true)) return false;
+  if (lobbyTab === 'settings') updateName(nameInput.value);
+  const fromIndex = lobbyTabs.findIndex((t) => t.name === lobbyTab);
+  const toIndex = lobbyTabs.indexOf(next);
+  lobbyTab = tab;
+  for (const t of lobbyTabs) {
+    const active = t.name === tab;
+    t.btn.classList.toggle('active', active);
+    t.btn.setAttribute('aria-selected', String(active));
+    t.panel.classList.toggle('hidden', !active);
+  }
+  lobbyHint.classList.toggle('hidden', tab !== 'online');
+  if (tab === 'history') renderHistory();
+  if (tab === 'stats') renderStats();
+  if (tab === 'settings') {
+    nameInput.value = myName;
+    updateFlagUI();
+  } else {
+    closeFlagPickers();
+  }
+  moveTabUnderline();
+  next.panel.classList.remove('tab-in-left', 'tab-in-right');
+  void next.panel.offsetWidth; // restart the animation
+  next.panel.classList.add(toIndex > fromIndex ? 'tab-in-right' : 'tab-in-left');
+  return true;
+}
+
+function renderBots() {
+  botList.textContent = '';
+  BOTS.forEach((bot, index) => {
+    const row = document.createElement('div');
+    row.className = 'player-row bot-row';
+    const main = document.createElement('div');
+    main.className = 'bot-main';
+    const nameWrap = document.createElement('span');
+    nameWrap.className = 'player-name';
+    nameWrap.title = bestTitle(bot.best);
+    const idx = document.createElement('span');
+    idx.className = 'player-index';
+    idx.textContent = String(index + 1);
+    const label = document.createElement('span');
+    label.className = 'player-label';
+    label.textContent = bot.name;
+    const bestSpan = document.createElement('span');
+    bestSpan.className = 'player-best';
+    bestSpan.textContent = '(' + bot.best + ')';
+    const level = document.createElement('span');
+    level.className = 'bot-level';
+    level.textContent = '· ' + bot.level;
+    nameWrap.append(idx, makeFlagImg(bot.country), label, bestSpan, level);
+    const desc = document.createElement('p');
+    desc.className = 'bot-desc';
+    desc.textContent = bot.desc;
+    main.append(nameWrap, desc);
+    const btn = document.createElement('button');
+    btn.className = 'btn';
+    btn.type = 'button';
+    btn.textContent = 'duel';
+    btn.setAttribute('aria-keyshortcuts', String(index + 1));
+    btn.setAttribute('aria-label', 'duel ' + bot.name + ', ' + bot.level + ' bot');
+    btn.addEventListener('click', () => startBotDuel(bot));
+    row.append(main, btn);
+    botList.appendChild(row);
+  });
+}
+
+function stopBotSession() {
+  clearTimeout(botTimer);
+  clearTimeout(botChatTimer);
+  clearTimeout(botRematchTimer);
+  clearTimeout(botDrawTimer);
+  botTimer = botChatTimer = botRematchTimer = botDrawTimer = null;
+  botActive = false;
+  currentBot = null;
+  botBoard = null;
+}
+
+function startBotDuel(bot) {
+  if (!bot || duelStarting) return;
+  if (pendingInvite) declinePendingInvite();
+  if (sentInvite) {
+    clearInviteTimer();
+    lobbySend({ type: 'cancel', to: sentInvite.id });
+    sentInvite = null;
+  }
+  endSessionUnavailable();
+  resetRematch(true);
+  currentBot = bot;
+  botActive = true;
+  rivalId = bot.id;
+  rivalName = bot.name;
+  rivalBest = bot.best;
+  conn = {
+    open: true,
+    send: (msg) => botReceive(msg),
+    close: () => { conn = null; }
+  };
+  setLobbyHint('');
+  const seed = Math.floor(Math.random() * 0xFFFFFFFF) >>> 0;
+  startDuel(seed, true, COUNTDOWN_MS);
+}
+
+function botReceive(msg) {
+  if (!botActive || !msg) return;
+  if (msg.type === 'chat') {
+    const text = String(msg.text || '').toLowerCase();
+    if (Math.random() < 0.6) {
+      const kind = /\bgg\b/.test(text) ? 'reply'
+        : /rematch|again/.test(text) ? 'rematchYes'
+        : /hi|hello|yo\b/.test(text) ? 'start' : 'reply';
+      botSay(kind, 700 + Math.random() * 1200);
+    }
+  } else if (msg.type === 'draw-offer') {
+    // accepts when behind or close, declines when clearly ahead
+    const accepts = botScore <= score + 500;
+    clearTimeout(botDrawTimer);
+    botDrawTimer = setTimeout(() => {
+      if (!botActive || duelEnded) return;
+      botSay(accepts ? 'drawYes' : 'drawNo', 0);
+      handleData({ type: accepts ? 'draw-accept' : 'draw-decline', score: botScore });
+    }, 800 + Math.random() * 800);
+  } else if (msg.type === 'rematch-go') {
+    setTimeout(() => { if (botActive) handleData({ type: 'rematch-ready' }); }, 150);
+  }
+  // state, activity, presence, forfeit, best: bot does not care
+}
+
+function botSay(kind, delay) {
+  if (!botActive || !currentBot) return;
+  const pool = currentBot.lines[kind];
+  if (!pool || !pool.length) return;
+  let line = pool[Math.floor(Math.random() * pool.length)];
+  if (line === botLastLine && pool.length > 1) {
+    line = pool[(pool.indexOf(line) + 1) % pool.length];
+  }
+  botLastLine = line;
+  const who = rivalName;
+  clearTimeout(botChatTimer);
+  botChatTimer = setTimeout(() => {
+    if (!botActive || rivalName !== who) return;
+    addChatMessage(who, line);
+    if (atHome) setLobbyHint('new message from ' + who + '.');
+  }, delay === undefined ? 500 + Math.random() * 900 : delay);
+}
+
+function botInit(seed) {
+  botBoard = [...Array(SIZE)].map(() => Array(SIZE).fill(0));
+  botScore = 0;
+  botTrashState = '';
+  botBigTileSaid = 0;
+  botRng = mulberry32(seed);
+  botSpawn();
+  botSpawn();
+}
+
+function botSpawn() {
+  const open = [];
+  for (let r = 0; r < SIZE; r++) {
+    for (let c = 0; c < SIZE; c++) if (!botBoard[r][c]) open.push([r, c]);
+  }
+  if (!open.length) return;
+  const [r, c] = open[Math.floor(botRng() * open.length)];
+  botBoard[r][c] = botRng() < 0.9 ? 2 : 4;
+}
+
+function botMoveBoard(board, dir) {
+  const [dr, dc] = DIRS[dir];
+  const next = [...Array(SIZE)].map(() => Array(SIZE).fill(0));
+  const merged = [...Array(SIZE)].map(() => Array(SIZE).fill(false));
+  const rows = dr === 1 ? [3, 2, 1, 0] : [0, 1, 2, 3];
+  const cols = dc === 1 ? [3, 2, 1, 0] : [0, 1, 2, 3];
+  let moved = false;
+  let gained = 0;
+  for (const r of rows) {
+    for (const c of cols) {
+      const v = board[r][c];
+      if (!v) continue;
+      let nr = r;
+      let nc = c;
+      let eaten = false;
+      while (true) {
+        const tr = nr + dr;
+        const tc = nc + dc;
+        if (tr < 0 || tr >= SIZE || tc < 0 || tc >= SIZE) break;
+        if (next[tr][tc]) {
+          if (next[tr][tc] === v && !merged[tr][tc]) {
+            next[tr][tc] *= 2;
+            merged[tr][tc] = true;
+            gained += next[tr][tc];
+            moved = true;
+            eaten = true;
+          }
+          break;
+        }
+        nr = tr;
+        nc = tc;
+      }
+      if (eaten) continue;
+      if (nr !== r || nc !== c) moved = true;
+      next[nr][nc] = v;
+    }
+  }
+  return { board: next, gained, moved };
+}
+
+function botEvaluate(board) {
+  let empty = 0;
+  let max = 0;
+  let mergePairs = 0;
+  let smooth = 0;
+  for (let r = 0; r < SIZE; r++) {
+    for (let c = 0; c < SIZE; c++) {
+      const v = board[r][c];
+      if (!v) { empty++; continue; }
+      if (v > max) max = v;
+      if (c < SIZE - 1 && board[r][c + 1]) {
+        if (board[r][c + 1] === v) mergePairs++;
+        smooth -= Math.abs(Math.log2(v) - Math.log2(board[r][c + 1]));
+      }
+      if (r < SIZE - 1 && board[r + 1][c]) {
+        if (board[r + 1][c] === v) mergePairs++;
+        smooth -= Math.abs(Math.log2(v) - Math.log2(board[r + 1][c]));
+      }
+    }
+  }
+  // snake weights keep big tiles parked in one corner
+  const snake = [
+    [15, 14, 13, 12],
+    [8, 9, 10, 11],
+    [7, 6, 5, 4],
+    [0, 1, 2, 3]
+  ];
+  let weighted = 0;
+  for (let r = 0; r < SIZE; r++) {
+    for (let c = 0; c < SIZE; c++) {
+      if (board[r][c]) weighted += Math.log2(board[r][c]) * snake[r][c];
+    }
+  }
+  const corner = [board[0][0], board[0][3], board[3][0], board[3][3]].includes(max) ? 1 : 0;
+  return empty * 270 + mergePairs * 140 + smooth * 12 + weighted * 6 +
+    corner * Math.log2(max || 2) * 90;
+}
+
+function botPickMove() {
+  const dirs = ['left', 'right', 'up', 'down'];
+  const options = [];
+  for (const dir of dirs) {
+    const res = botMoveBoard(botBoard, dir);
+    if (res.moved) options.push({ dir, ...res });
+  }
+  if (!options.length) return null;
+  if (Math.random() < currentBot.mistake) {
+    return options[Math.floor(Math.random() * options.length)];
+  }
+  let bestOption = options[0];
+  let bestValue = -Infinity;
+  for (const option of options) {
+    let value = botEvaluate(option.board) + option.gained * 1.5;
+    if (currentBot.level === 'hard') {
+      // one spawn of lookahead: average the best reply
+      const empties = [];
+      for (let r = 0; r < SIZE; r++) {
+        for (let c = 0; c < SIZE; c++) if (!option.board[r][c]) empties.push([r, c]);
+      }
+      if (empties.length) {
+        let total = 0;
+        const sample = empties.slice(0, 6);
+        for (const [r, c] of sample) {
+          const spawned = option.board.map((row) => row.slice());
+          spawned[r][c] = 2;
+          let replyBest = botEvaluate(spawned);
+          for (const dir of dirs) {
+            const reply = botMoveBoard(spawned, dir);
+            if (reply.moved) replyBest = Math.max(replyBest, botEvaluate(reply.board) + reply.gained);
+          }
+          total += replyBest;
+        }
+        value = value * 0.4 + (total / sample.length) * 0.6;
+      }
+    }
+    if (value > bestValue) {
+      bestValue = value;
+      bestOption = option;
+    }
+  }
+  return bestOption;
+}
+
+function botMovesLeft() {
+  return ['left', 'right', 'up', 'down'].some((dir) => botMoveBoard(botBoard, dir).moved);
+}
+
+function scheduleBotMove() {
+  clearTimeout(botTimer);
+  if (!botActive || !currentBot) return;
+  const [lo, hi] = currentBot.delay;
+  botTimer = setTimeout(botStep, lo + Math.random() * (hi - lo));
+}
+
+function botStep() {
+  if (!botActive || !duelActive || duelEnded || countdownActive) return;
+  lastRivalActivityAt = Date.now();
+  const move = botPickMove();
+  if (!move) {
+    handleData({ type: 'state', score: botScore, over: true });
+    return;
+  }
+  botBoard = move.board;
+  botScore += move.gained;
+  botSpawn();
+  const maxTile = Math.max(...botBoard.flat());
+  handleData({ type: 'state', score: botScore, won: maxTile >= 2048 });
+  if (duelEnded) return;
+  if (!botMovesLeft()) {
+    handleData({ type: 'state', score: botScore, over: true });
+    return;
+  }
+  if (maxTile >= 512 && maxTile > botBigTileSaid) {
+    botBigTileSaid = maxTile;
+    botSay('big');
+  } else {
+    const now = Date.now();
+    const state = botScore > score + 800 ? 'ahead' : score > botScore + 800 ? 'behind' : '';
+    if (state && state !== botTrashState && now - botLastTrashAt > 12000) {
+      botTrashState = state;
+      botLastTrashAt = now;
+      botSay(state);
+    } else if (!state) {
+      botTrashState = '';
+    }
+  }
+  scheduleBotMove();
+}
+
+for (const [index, t] of lobbyTabs.entries()) {
+  t.btn.addEventListener('click', () => setLobbyTab(t.name));
+  t.btn.addEventListener('keydown', (e) => {
+    let target = null;
+    if (e.key === 'ArrowRight') target = lobbyTabs[(index + 1) % lobbyTabs.length];
+    else if (e.key === 'ArrowLeft') target = lobbyTabs[(index + lobbyTabs.length - 1) % lobbyTabs.length];
+    else if (e.key === 'Home') target = lobbyTabs[0];
+    else if (e.key === 'End') target = lobbyTabs[lobbyTabs.length - 1];
+    if (!target) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (setLobbyTab(target.name)) target.btn.focus();
+  });
+}
+renderBots();
+moveTabUnderline();
+if (window.ResizeObserver) new ResizeObserver(moveTabUnderline).observe(lobbyTabs[0].btn.parentElement);
+window.addEventListener('resize', moveTabUnderline);
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(moveTabUnderline);
+
 function handleData(msg) {
   if (!msg || typeof msg !== 'object') return;
   if (msg.type === 'start' && !isHost && !duelActive) {
@@ -2066,6 +2840,36 @@ function handleData(msg) {
     rematchUnavailable('rival unavailable. no rematch.');
     return;
   }
+  if (msg.type === 'resign' && duelActive && !duelEnded) {
+    if (cleanScore(msg.score) !== null) {
+      rivalScore = cleanScore(msg.score);
+      rivalScoreEl.textContent = rivalScore;
+    }
+    addChatMessage('system', rivalName + ' resigned.');
+    endDuel('win', rivalName + ' resigned. you win.');
+    return;
+  }
+  if (msg.type === 'draw-offer') {
+    onDrawOffer(msg);
+    return;
+  }
+  if (msg.type === 'draw-accept' && duelActive && !duelEnded && drawOfferPending) {
+    if (cleanScore(msg.score) !== null) {
+      rivalScore = cleanScore(msg.score);
+      rivalScoreEl.textContent = rivalScore;
+    }
+    clearDrawState();
+    addChatMessage('system', 'draw agreed.');
+    endDuel('draw', 'draw agreed, ' + score + ' to ' + rivalScore + '.');
+    return;
+  }
+  if (msg.type === 'draw-decline' && duelActive && !duelEnded && drawOfferPending) {
+    drawOfferPending = false;
+    addChatMessage('system', rivalName + ' declined the draw.');
+    startDrawCooldown();
+    renderDuelActions();
+    return;
+  }
   if (msg.type === 'chat' && (duelActive || atHome)) {
     const now = Date.now();
     if (now - lastChatReceivedAt < 500) return;
@@ -2100,8 +2904,8 @@ function handleData(msg) {
     return;
   }
   if (msg.type === 'state' && duelActive) {
-    if (typeof msg.score === 'number' && !duelEnded) {
-      rivalScore = msg.score;
+    if (cleanScore(msg.score) !== null && !duelEnded) {
+      rivalScore = cleanScore(msg.score);
       rivalScoreEl.textContent = rivalScore;
     }
     if ('best' in msg && cleanBest(msg.best) !== rivalBest) {
@@ -2143,6 +2947,14 @@ function startDuel(seed, host, delayMs, isRematch) {
   rivalAtHome = false;
   rivalUnavailable = false;
   sessionCleanEnd = false;
+  disarmResign();
+  clearDrawState();
+  lastDrawOfferAt = 0;
+  if (!isRematch) {
+    drawCooldownUntil = 0;
+    clearTimeout(drawCooldownTimer);
+    drawCooldownTimer = null;
+  }
   hideRematchToast();
   resetRematch(!isRematch);
   clearTimeout(duelConnectTimer);
@@ -2161,10 +2973,12 @@ function startDuel(seed, host, delayMs, isRematch) {
   duelBtn.textContent = 'leave duel';
   duelPanel.classList.remove('attention');
   showChat();
+  renderDuelActions();
   send({ type: 'best', best: cleanBest(best) });
   if (isDuelDrawerMode()) closeDuelPanel();
   renderPlayers();
   rng = mulberry32(seed);
+  if (botActive) botInit(seed);
   start();
   beginCountdown(delayMs);
 }
@@ -2214,7 +3028,12 @@ function finishCountdown() {
     ? 'dueling · series ' + myWins + '-' + rivalWins
     : 'dueling';
   startInactivityTracking();
+  renderDuelActions();
   sendState();
+  if (botActive) {
+    botSay(myWins || rivalWins ? 'rematch' : 'start');
+    scheduleBotMove();
+  }
 }
 
 function cancelCountdown() {
@@ -2441,6 +3260,15 @@ function cancelRematchCountdown(note) {
 
 function toggleRematchVote() {
   if (!duelEnded || !sessionLive() || rivalUnavailable) return;
+  if (botActive && rematchPhase === 'voting' && !myRematchVote && !rivalRematchVote) {
+    clearTimeout(botRematchTimer);
+    botRematchTimer = setTimeout(() => {
+      if (botActive && duelEnded && myRematchVote && !rivalRematchVote && rematchPhase === 'voting') {
+        botSay('rematchYes');
+        onRematchVote(true);
+      }
+    }, 700 + Math.random() * 900);
+  }
   if (rematchPhase === 'none' || rematchPhase === 'unavailable' ||
       rematchPhase === 'starting') return;
   if (rematchPhase === 'countdown') {
@@ -2563,6 +3391,7 @@ function onRivalGone() {
 // End the kept-alive session because we entered solo / another duel.
 // Chat history stays for a later re-duel with the same rival.
 function endSessionUnavailable() {
+  if (botActive) stopBotSession();
   if (!conn && !atHome) return;
   if (sessionLive()) {
     try { conn.send({ type: 'rematch-unavailable' }); } catch (e) {}
@@ -2591,6 +3420,7 @@ function goHome() {
   newGameBtn.classList.remove('hidden');
   document.body.classList.remove('in-duel');
   hideChat();
+  renderDuelActions();
   duelBtn.textContent = 'duels';
   send({ type: 'presence', state: 'home' });
   renderPlayers();
@@ -2618,7 +3448,27 @@ function endDuelOnPoints(iDied) {
 function endDuel(result, text) {
   if (duelEnded) return;
   cancelCountdown();
+  if (botActive) {
+    clearTimeout(botTimer);
+    botTimer = null;
+    botSay(result === 'win' ? 'lose' : result === 'lose' ? 'win' : 'draw');
+    // sometimes the bot asks first
+    clearTimeout(botRematchTimer);
+    if (Math.random() < 0.45) {
+      botRematchTimer = setTimeout(() => {
+        if (botActive && duelEnded && !myRematchVote && !rivalRematchVote && rematchPhase === 'voting') {
+          botSay('rematchAsk');
+          onRematchVote(true);
+        }
+      }, 5000 + Math.random() * 3000);
+    }
+  }
   duelEnded = true;
+  disarmResign();
+  clearDrawState();
+  clearTimeout(botDrawTimer);
+  recordHistory(result);
+  renderDuelActions();
   if (result === 'win') myWins++;
   else if (result === 'lose') rivalWins++;
   myRematchVote = false;
@@ -2642,6 +3492,8 @@ function endDuel(result, text) {
 
 function exitDuel() {
   cancelCountdown();
+  disarmResign();
+  clearDrawState();
   stopInactivityTracking();
   if (duelActive && conn && conn.open && !duelEnded) {
     try { conn.send({ type: 'forfeit' }); } catch (e) {}
@@ -2663,6 +3515,7 @@ function exitDuel() {
   newGameBtn.classList.remove('hidden');
   document.body.classList.remove('in-duel');
   hideChat();
+  renderDuelActions();
   duelBtn.textContent = 'duels';
   if (isDuelDrawerMode()) closeDuelPanel();
   renderPlayers();
@@ -2723,25 +3576,17 @@ function resetSavedData() {
   location.reload();
 }
 
-function openSettingsModal(focusName) {
+function openSettingsTab(focusName) {
+  closeFlagPickers();
+  settingsNameErrorEl.textContent = '';
+  if (!chatView.classList.contains('hidden')) hideChat();
+  if (!setLobbyTab('settings')) return;
   nameInput.value = myName;
-  settingsNameErrorEl.textContent = '';
-  closeFlagPickers();
   updateFlagUI();
-  openModal(settingsModal);
+  if (isDuelDrawerMode()) openDuelPanel();
+  else flash(duelPanel, 'attention');
+  moveTabUnderline();
   if (focusName === true) focusNameAtEnd(nameInput);
-}
-
-function closeSettingsModal() {
-  closeFlagPickers();
-  closeModal(settingsModal);
-  settingsNameErrorEl.textContent = '';
-}
-
-function tryCloseSettingsModal() {
-  if (!validateSettingsName(true)) return;
-  updateName(nameInput.value);
-  closeSettingsModal();
 }
 
 function isTypingTarget(target) {
@@ -2751,8 +3596,26 @@ function isTypingTarget(target) {
   ));
 }
 
+// Board keys only fire from the page/board itself. Anything focusable
+// (tabs, buttons, links, settings controls) keeps arrows/WASD for itself.
+function isInteractiveTarget(target) {
+  if (!(target instanceof Element)) return false;
+  return Boolean(target.closest(
+    'button, a[href], input, textarea, select, ' +
+    '[contenteditable]:not([contenteditable="false"]), ' +
+    '[role="tab"], [role="switch"], [role="menuitem"], [role="option"]'
+  ));
+}
+
+function boardKeysBlocked(e) {
+  if (anyModalVisible()) return true;
+  if (duelPanel.contains(e.target) || isInteractiveTarget(e.target)) return true;
+  const focused = document.activeElement;
+  return duelPanel.contains(focused) || isInteractiveTarget(focused);
+}
+
 function anyModalVisible() {
-  return [settingsModal, nameModal, rivalInactiveModal]
+  return [nameModal, rivalInactiveModal]
     .some((modal) => !modal.classList.contains('hidden'));
 }
 
@@ -2765,15 +3628,19 @@ function topNotification() {
     !rematchToast.classList.contains('hidden') &&
     ((rematchPhase === 'voting' && rivalRematchVote && !myRematchVote) ||
      rematchPhase === 'countdown');
-  if (inviteShowing && rematchShowing) {
-    return inviteNotificationSeq > rematchNotificationSeq ? 'invite' : 'rematch';
-  }
-  if (inviteShowing) return 'invite';
-  if (rematchShowing) return 'rematch';
-  return null;
+  const drawShowing = drawOfferIncoming && duelActive && !duelEnded &&
+    !drawToast.classList.contains('hidden');
+  const candidates = [];
+  if (inviteShowing) candidates.push(['invite', inviteNotificationSeq]);
+  if (rematchShowing) candidates.push(['rematch', rematchNotificationSeq]);
+  if (drawShowing) candidates.push(['draw', drawNotificationSeq]);
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => b[1] - a[1]);
+  return candidates[0][0];
 }
 
 function lobbyListVisible() {
+  if (lobbyTab !== 'online') return false;
   if (duelActive || duelStarting) return false;
   if (lobbyView.classList.contains('hidden') ||
       !chatView.classList.contains('hidden')) return false;
@@ -2793,6 +3660,9 @@ function handleShortcutKey(e) {
     if (top === 'invite') {
       if (key === 'y') acceptPendingInvite();
       else declinePendingInvite();
+    } else if (top === 'draw') {
+      if (key === 'y') acceptDraw();
+      else declineDraw(false);
     } else if (key === 'y') {
       // During the rematch countdown there is no accept left to press;
       // swallow y so it cannot fall through to an older notification.
@@ -2800,6 +3670,14 @@ function handleShortcutKey(e) {
     } else {
       declineRematch();
     }
+    return true;
+  }
+
+  if (/^[1-3]$/.test(key) && lobbyTab === 'bots' && !duelActive && !duelStarting &&
+      !lobbyView.classList.contains('hidden') && chatView.classList.contains('hidden') &&
+      !(isDuelDrawerMode() && !duelPanel.classList.contains('open'))) {
+    e.preventDefault();
+    startBotDuel(BOTS[Number(key) - 1]);
     return true;
   }
 
@@ -2824,9 +3702,16 @@ document.addEventListener('keydown', (e) => {
   }
   if (rivalInactivePromptOpen) return;
   if (e.key === 'Escape') {
-    if (!settingsModal.classList.contains('hidden')) {
+    if (lobbyTab === 'settings' && !lobbyView.classList.contains('hidden') &&
+        !document.querySelector('.flag-menu:not(.hidden)')) {
       e.preventDefault();
-      if (isModalOpen(settingsModal)) tryCloseSettingsModal();
+      if (setLobbyTab('online')) lobbyTabs[0].btn.focus();
+      return;
+    }
+    if (!emotePicker.classList.contains('hidden')) {
+      e.preventDefault();
+      closeEmotePicker();
+      emoteBtn.focus();
       return;
     }
     if (isDuelDrawerMode() && duelPanel.classList.contains('open')) {
@@ -2837,11 +3722,16 @@ document.addEventListener('keydown', (e) => {
     }
   }
   if (handleShortcutKey(e)) return;
-  if (isDuelDrawerMode() && duelPanel.classList.contains('open')) return;
-  if (!settingsModal.classList.contains('hidden')) return;
-  if (e.target instanceof HTMLInputElement) return;
   const dir = KEYS[e.key.toLowerCase()];
   if (!dir) return;
+  // Arrows should never scroll the page mid-duel, even when focus is in
+  // the sidebar. Typing targets keep them (caret / select options).
+  if (e.key.startsWith('Arrow') && (duelActive || duelStarting) &&
+      !isTypingTarget(e.target)) {
+    e.preventDefault();
+  }
+  if (isDuelDrawerMode() && duelPanel.classList.contains('open')) return;
+  if (boardKeysBlocked(e)) return;
   e.preventDefault();
   slide(dir);
 });
@@ -2851,21 +3741,56 @@ newGameBtn.addEventListener('click', () => {
   else startGame();
 });
 
-chatForm.addEventListener('submit', (e) => {
-  e.preventDefault();
-  if ((!duelActive && !atHome) || !conn || !conn.open) return;
+function sendChatText(raw) {
+  if ((!duelActive && !atHome) || !conn || !conn.open) return false;
   const now = Date.now();
-  if (now - lastChatSentAt < 500) return;
-  const text = cleanChatText(chatInput.value);
-  if (!text) return;
+  if (now - lastChatSentAt < 500) return false;
+  const text = cleanChatText(raw);
+  if (!text) return false;
   lastChatSentAt = now;
   send({ type: 'chat', text });
   addChatMessage('you', text);
-  chatInput.value = '';
+  return true;
+}
+
+chatForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (sendChatText(chatInput.value)) chatInput.value = '';
+});
+
+function closeEmotePicker() {
+  emotePicker.classList.add('hidden');
+  emoteBtn.setAttribute('aria-expanded', 'false');
+}
+
+emoteBtn.addEventListener('click', () => {
+  const opening = emotePicker.classList.contains('hidden');
+  emotePicker.classList.toggle('hidden', !opening);
+  emoteBtn.setAttribute('aria-expanded', String(opening));
+});
+
+emotePicker.addEventListener('click', (e) => {
+  const option = e.target.closest('.emote-option');
+  if (!option) return;
+  sendChatText(option.textContent.trim());
+  closeEmotePicker();
+  chatInput.focus();
+});
+
+document.addEventListener('click', (e) => {
+  if (emotePicker.classList.contains('hidden')) return;
+  if (emotePicker.contains(e.target) || emoteBtn.contains(e.target)) return;
+  closeEmotePicker();
 });
 
 chatBtn.addEventListener('click', () => {
   if (!duelActive) return;
+  // Coming back from the settings tab mid-duel.
+  if (!lobbyView.classList.contains('hidden')) {
+    showChat();
+    if (isDuelDrawerMode()) openDuelPanel();
+    return;
+  }
   if (duelPanel.classList.contains('open')) closeDuelPanel();
   else openDuelPanel();
 });
@@ -2892,7 +3817,7 @@ nameInput.addEventListener('input', () => {
   }
 });
 nameInput.addEventListener('blur', () => {
-  if (settingsModal.classList.contains('hidden')) return;
+  if (lobbyTab !== 'settings' || lobbyView.classList.contains('hidden')) return;
   validateSettingsName(false);
 });
 nameInput.addEventListener('keydown', (e) => {
@@ -2915,9 +3840,7 @@ syncDuelPanelForViewport();
 if (duelDrawerQuery.addEventListener) duelDrawerQuery.addEventListener('change', syncDuelPanelForViewport);
 else if (duelDrawerQuery.addListener) duelDrawerQuery.addListener(syncDuelPanelForViewport);
 
-settingsBtn.addEventListener('click', openSettingsModal);
-lobbyIdentityBtn.addEventListener('click', () => openSettingsModal(true));
-settingsClose.addEventListener('click', tryCloseSettingsModal);
+lobbyIdentityBtn.addEventListener('click', () => openSettingsTab(true));
 resetBtn.addEventListener('click', resetSavedData);
 rivalInactiveWaitBtn.addEventListener('click', waitForInactiveRival);
 rivalInactiveWinBtn.addEventListener('click', claimInactiveWin);
@@ -2925,12 +3848,7 @@ document.addEventListener('pointermove', noteActivity, { passive: true });
 document.addEventListener('pointerdown', noteActivity, { passive: true });
 document.addEventListener('keydown', noteActivity, true);
 
-settingsModal.addEventListener('click', (e) => {
-  if (e.target === settingsModal) tryCloseSettingsModal();
-});
-
-themeDarkBtn.addEventListener('click', () => applyTheme('dark', true));
-themeLightBtn.addEventListener('click', () => applyTheme('light', true));
+themeSwitch.addEventListener('click', () => applyTheme(currentTheme === 'dark' ? 'light' : 'dark', true));
 for (const picker of flagPickers) {
   picker.trigger.addEventListener('click', () => {
     if (picker.menu.classList.contains('hidden')) openFlagPicker(picker);
